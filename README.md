@@ -10,7 +10,7 @@ Windows x64 · SteamVR · Android / HarmonyOS · USB / 无线连接
 
 当前正式版本 **0.3.1** · 解压即用 · [查看更新内容](docs/release-notes/0.3.1.txt)
 
-**[下载最新版](https://github.com/HoshinoChika/VRPhoneScreenOverlay/releases/latest) · [全部版本](https://github.com/HoshinoChika/VRPhoneScreenOverlay/releases) · [使用教程](docs/USER_GUIDE.md)**
+**[官网下载](https://hoshinochika.com/vrpso/download/) · [GitHub 下载](https://github.com/HoshinoChika/VRPhoneScreenOverlay/releases/latest) · [使用教程](https://hoshinochika.com/vrpso/guide/)**
 
 <img src="docs/assets/ui-home-0.3.1.png" width="960" alt="0.3.1 主页，显示设备连接、桌面投屏、VR 浮窗和近 30 秒运行趋势">
 
@@ -39,7 +39,7 @@ Windows x64 · SteamVR · Android / HarmonyOS · USB / 无线连接
 </tr>
 </table>
 
-点击图片可放大。主页使用示例设备和运行数据。
+点击图片可放大。主页使用示例设备和运行数据。[查看头显中的实景截图](https://hoshinochika.com/vrpso/)
 
 - **浮窗外观**　可选择简约窄边框或华丽金属外壳。外壳和画质一起应用时，当前 VR 画面只重启一次。
 - **画面输出**　SteamVR 默认使用 DX11，可切换至 DX12。DX12 不可用或首次提交失败时会回退到 DX11。桌面投屏不受此选项影响。
@@ -48,11 +48,11 @@ Windows x64 · SteamVR · Android / HarmonyOS · USB / 无线连接
 
 ## 下载与更新
 
-在 [GitHub Releases](https://github.com/HoshinoChika/VRPhoneScreenOverlay/releases) 选择版本，展开 Assets 查看附件。
+到[官网下载页](https://hoshinochika.com/vrpso/download/)或 [GitHub Release](https://github.com/HoshinoChika/VRPhoneScreenOverlay/releases/latest) 下载。
 
 - 下载 `VRPhoneScreenOverlay-0.3.1-win-x64.zip`，完整解压后运行 `VRPhoneScreenOverlay.exe`，保留同目录下的 `app` 文件夹。
 - 已安装的用户可在「关于」中检查更新。若更新未完成，请退出旧程序，下载并解压完整包。
-- 需要源码时下载 `VRPhoneScreenOverlay-0.3.1-source.zip`。公开源码中的视频链接解析服务使用占位地址，自行编译时需配置自己的服务才能使用解析功能。
+- 需要源码时下载 `VRPhoneScreenOverlay-0.3.1-source.zip`。历史版本可在官网下载页选择。
 
 **升级提醒**　更新至 0.3.1 会应用本软件的新版默认手柄硬件绑定。自定义绑定用户请在更新后核对按键。
 
@@ -64,7 +64,7 @@ Windows x64 · SteamVR · Android / HarmonyOS · USB / 无线连接
 
 安卓无线调试配对通常需要 Android 11 或以上。部分手机需要额外开启「USB 调试（安全设置）」。安卓内部音频采集需要 Android 11 或以上，具体取决于手机和应用是否允许采集。
 
-[查看 USB、无线连接和常用功能教程 →](docs/USER_GUIDE.md)
+[查看 USB、无线连接和常用功能教程 →](https://hoshinochika.com/vrpso/guide/)
 
 ## 截图、剪贴板与照片
 
