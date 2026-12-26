@@ -8,7 +8,6 @@ namespace VRPhoneScreenOverlay.Session;
 public sealed class TranslationHistoryStore(string directory) : ITranslationHistory
 {
     private readonly string _directory = Path.GetFullPath(directory);
-    private sealed record Stored(TranslationRecord Record, string Path, long Bytes);
 
     // Directory metadata enumeration is synchronous. One worker per user operation
     // keeps large legacy directories off the UI thread; never one task per record.
@@ -17,8 +16,10 @@ public sealed class TranslationHistoryStore(string directory) : ITranslationHist
         {
             ValidateDirectory();
             if (!Directory.Exists(_directory)) { return (IReadOnlyList<TranslationRecord>)Array.Empty<TranslationRecord>(); }
-            IReadOnlyList<Stored> selected = await SelectAsync(TranslationHistoryLimits.MaximumRecords, cancellationToken).ConfigureAwait(false);
-            return selected.Select(item => item.Record).ToArray();
+            var selected = await SelectAsync(TranslationHistoryLimits.MaximumRecords, static (_, record) => record, cancellationToken).ConfigureAwait(false);
+            TranslationRecord[] records = new TranslationRecord[selected.Count];
+            for (int index = records.Length - 1; index >= 0; index--) { records[index] = selected.Dequeue().Value; }
+            return records;
         }, cancellationToken);
 
     public Task SaveAsync(TranslationRecord record, int retentionLimit, CancellationToken cancellationToken) =>
@@ -49,8 +50,8 @@ public sealed class TranslationHistoryStore(string directory) : ITranslationHist
         }
         finally { if (File.Exists(temporary)) { File.Delete(temporary); } }
 
-        IReadOnlyList<Stored> selected = await SelectAsync(retentionLimit, token).ConfigureAwait(false);
-        HashSet<string> retained = selected.Select(item => item.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var selected = await SelectAsync(retentionLimit, static (file, _) => file, token).ConfigureAwait(false);
+        HashSet<string> retained = selected.UnorderedItems.Select(item => item.Element.Value).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (string file in Directory.EnumerateFiles(_directory))
         {
             token.ThrowIfCancellationRequested();
@@ -75,10 +76,11 @@ public sealed class TranslationHistoryStore(string directory) : ITranslationHist
         }
     }
 
-    private async Task<IReadOnlyList<Stored>> SelectAsync(int limit, CancellationToken token)
+    private async Task<PriorityQueue<(T Value, int Bytes), (long Created, Guid Id)>> SelectAsync<T>(
+        int limit, Func<string, TranslationRecord, T> select, CancellationToken token)
     {
         // Capacity <=1000 valid records and <=128MiB serialized data, oldest first.
-        PriorityQueue<Stored, (long Created, Guid Id)> newest = new();
+        PriorityQueue<(T Value, int Bytes), (long Created, Guid Id)> newest = new();
         long retainedBytes = 0;
         byte[] bytes = ArrayPool<byte>.Shared.Rent(TranslationHistoryLimits.MaximumRecordBytes + 1);
         try
@@ -100,7 +102,7 @@ public sealed class TranslationHistoryStore(string directory) : ITranslationHist
                     TranslationRecord? record = JsonSerializer.Deserialize<TranslationRecord>(bytes.AsSpan(start, count - start));
                     if (record?.Title is null || record.Text is null ||
                         !string.Equals(record.Id.ToString("N") + ".json", Path.GetFileName(path), StringComparison.OrdinalIgnoreCase)) { continue; }
-                    newest.Enqueue(new(record, path, count), (record.CreatedAt.UtcTicks, record.Id));
+                    newest.Enqueue((select(path, record), count), (record.CreatedAt.UtcTicks, record.Id));
                     retainedBytes += count;
                     while (newest.Count > limit || retainedBytes > TranslationHistoryLimits.MaximumDirectoryBytes)
                     { retainedBytes -= newest.Dequeue().Bytes; }
@@ -108,8 +110,7 @@ public sealed class TranslationHistoryStore(string directory) : ITranslationHist
                 catch (JsonException) { /* A damaged owned record is excluded, then pruned on save. */ }
                 catch (FileNotFoundException) { /* An external atomic replacement/removal won the race. */ }
             }
-            return newest.UnorderedItems.Select(item => item.Element).OrderByDescending(item => item.Record.CreatedAt)
-                .ThenByDescending(item => item.Record.Id).ToArray();
+            return newest;
         }
         finally { ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
     }

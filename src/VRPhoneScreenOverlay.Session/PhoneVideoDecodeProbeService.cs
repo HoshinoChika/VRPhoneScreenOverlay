@@ -44,6 +44,7 @@ public sealed class PhoneVideoDecodeProbeService(
 
         try
         {
+            options = await PhoneVideoOptionsFactory.ResolveForStartAsync(_videoSessions, deviceKey, options, timeout.Token).ConfigureAwait(false);
             await using IAndroidVideoSession session = await _videoSessions.OpenAsync(
                 deviceKey,
                 options,

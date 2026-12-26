@@ -9,21 +9,42 @@ internal static class OpenVrRuntimeHost
     private static readonly OpenVrActionUpdateCoordinator _actionUpdates = new();
     private static readonly OpenVrRuntimeEvents _events = new();
     private static CVRSystem? _system;
+    private static int _consumers;
+
+    // A blocked upload or preview outlives its caller. Keep the runtime alive
+    // until that native owner has actually finished its last cleanup call.
+    internal static IDisposable AcquireConsumer()
+    {
+        lock (Gate) { Interlocked.Increment(ref _consumers); }
+        return new Consumer();
+    }
+
+    private sealed class Consumer : IDisposable
+    {
+        private int _released;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0) { Interlocked.Decrement(ref _consumers); }
+        }
+    }
+
+    private static void CheckIdle()
+    {
+        if (Volatile.Read(ref _consumers) != 0)
+        { throw OpenVrNativeRetirement.Pending(); }
+    }
     private static bool _actionManifestSubmitted;
 
+    internal static OpenVrNativeRetirement Retirements { get; } = new();
+    internal static object MotionWrites { get; } = new();
+    // Only serializes handoff of UpdateActionState between standalone and phone input.
+    // Acquire before ApiGate. Preview writes, restore and GPU work never take it.
+    internal static object InputHandoff { get; } = new();
     internal static object ApiGate => Gate;
     internal static CVRSystem? CurrentSystem => _system;
 
     internal static OpenVrActionUpdateCoordinator ActionUpdates => _actionUpdates;
     internal static OpenVrRuntimeEvents Events => _events;
-
-    internal static ETrackedControllerRole InputHandRole(OpenVrControllerHand hand) =>
-        RelativeHandRole(hand, OpenVrBindingRecovery.DiagnosticSnapshot.ControllerHand);
-
-    internal static ETrackedControllerRole RelativeHandRole(OpenVrControllerHand desired, OpenVrControllerHand prepared) =>
-        desired == prepared ? ETrackedControllerRole.RightHand : ETrackedControllerRole.LeftHand;
-
-    internal static EVRInputError SetInputHand(OpenVrControllerHand hand) => OpenVR.Input.SetDominantHand(InputHandRole(hand));
 
     public static CVRSystem GetOrStart(ref EVRInitError initializationError)
     {
@@ -81,9 +102,7 @@ internal static class OpenVrRuntimeHost
             if (error is EVRInputError.None or EVRInputError.IPCError)
             {
                 _actionManifestSubmitted = true;
-                // Runtime copies are already prepared for the persisted hand.
-                // Reset SteamVR's relative flip on every new runtime session.
-                _ = OpenVR.Input.SetDominantHand(ETrackedControllerRole.RightHand);
+
             }
 
             return error;
@@ -92,8 +111,10 @@ internal static class OpenVrRuntimeHost
 
     public static void Shutdown()
     {
+        CheckIdle();
         lock (Gate)
         {
+            CheckIdle();
             if (_system is null)
             {
                 return;

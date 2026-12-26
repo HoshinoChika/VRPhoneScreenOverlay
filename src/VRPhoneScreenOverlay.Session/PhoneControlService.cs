@@ -27,6 +27,10 @@ public sealed record PhoneControlSnapshot(
     public InputDispatchDiagnostic? Dispatch { get; init; }
     public ServerOutputDiagnostic? ServerOutput { get; init; }
     public ControlGeometryDiagnostic? Geometry { get; init; }
+    public bool InputPermissionDenied =>
+        State == PhoneControlState.Ready && ServerOutput?.InputPermissionRefusalObserved == true ||
+        State == PhoneControlState.Faulted && FailureKind == ControlFailureKind.PermissionDenied;
+    internal ControlFailureKind FailureKind { get; init; }
 }
 
 public sealed class PhoneControlChangedEventArgs(PhoneControlSnapshot snapshot) : EventArgs
@@ -57,6 +61,7 @@ public interface IPhoneControlService : IAsyncDisposable
     public event EventHandler<PhoneControlChangedEventArgs>? StateChanged;
 
     public ValueTask StartAsync(string? deviceKey, CancellationToken cancellationToken);
+    public ValueTask RunAndroidVrConnectionAsync(string deviceKey, CancellationToken token) => StartAsync(deviceKey, token);
 
     public ValueTask SendAsync(
         PhoneInputCommandKind kind,
@@ -75,21 +80,19 @@ public interface IPhoneControlService : IAsyncDisposable
         int screenWidth,
         int screenHeight,
         float scrollDelta = 0,
-        int unlockDigit = -1);
-
-    public void QueueFromSteamVr(PhoneInputCommandKind kind, float normalizedX, float normalizedY,
-        int screenWidth, int screenHeight, float scrollDelta, int unlockDigit, long? geometryRevision)
-        => QueueFromSteamVr(kind, normalizedX, normalizedY, screenWidth, screenHeight, scrollDelta, unlockDigit);
+        int unlockDigit = -1,
+        long? geometryRevision = null,
+        long pointerId = PhoneTouchPointer.Right);
 
     public ValueTask StopAsync(CancellationToken cancellationToken);
 }
 
-public sealed class PhoneControlService(
+public sealed partial class PhoneControlService(
     IAndroidControlSessionFactory sessions,
-    IAndroidConnectionLogSink log) : IPhoneControlService
+    IAndroidConnectionLogSink log, bool desktopKeyboard = false) : IPhoneControlService
 {
     public const string InputPermissionDeniedMessage = "手机明确拒绝了输入注入。若手机有“USB 调试（安全设置）”，请开启并重启手机后重连；无线连接也适用。已发送不代表已执行。";
-    private const long _primaryPointerId = -2;
+    private const long _primaryPointerId = PhoneTouchPointer.Right;
     private readonly IAndroidControlSessionFactory _sessions = sessions;
     private readonly IAndroidConnectionLogSink _log = log;
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
@@ -131,7 +134,7 @@ public sealed class PhoneControlService(
     {
         lock (_stateGate)
         {
-            _turnOffScreen = turnOffScreen;
+            _turnOffScreen = turnOffScreen && _session is not HarmonyPhoneControl;
             _defaultScreenOff = turnOffScreen;
         }
     }
@@ -173,6 +176,11 @@ public sealed class PhoneControlService(
         string? deviceKey,
         CancellationToken cancellationToken)
     {
+        await StartCoreAsync(deviceKey, null, recovering: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask StartCoreAsync(string? deviceKey, IAndroidControlSession? faultedSession, bool recovering, CancellationToken cancellationToken, bool managed = false)
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (string.IsNullOrWhiteSpace(deviceKey))
         {
@@ -181,12 +189,18 @@ public sealed class PhoneControlService(
                 "没有可用于控制的手机");
         }
 
-        await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (recovering)
+        {
+            if (!await _lifecycle.WaitAsync(0, cancellationToken).ConfigureAwait(false)) { return; }
+        }
+        else { await _lifecycle.WaitAsync(cancellationToken).ConfigureAwait(false); }
         try
         {
             lock (_stateGate)
             {
-                if (_dispatcher is not null &&
+                if (recovering && (!ReferenceEquals(_session, faultedSession) || Snapshot.State != PhoneControlState.Faulted || Snapshot.DeviceKey != deviceKey)) { return; }
+                _vrConnectionManaged = managed;
+                if (_dispatcher is not null && !_dispatcher.Snapshot.IsFaulted &&
                     _session is not null &&
                     string.Equals(_session.DeviceKey, deviceKey, StringComparison.Ordinal) &&
                     Snapshot.State == PhoneControlState.Ready)
@@ -206,16 +220,21 @@ public sealed class PhoneControlService(
                 0));
             try
             {
-                IAndroidControlSession session = await _sessions.OpenAsync(
-                    deviceKey,
-                    cancellationToken).ConfigureAwait(false);
+                IAndroidControlSession session = desktopKeyboard
+                    ? await _sessions.OpenDesktopAsync(deviceKey, cancellationToken).ConfigureAwait(false)
+                    : await _sessions.OpenAsync(deviceKey, cancellationToken).ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    await session.DisposeAsync().ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
                 PhoneInputDispatcher dispatcher = PhoneInputDispatcher.CreateWithResults(session.SendWithResultAsync, session.AbortPendingOperations,
                     diagnostic => OnDispatchFault(session, diagnostic));
                 lock (_stateGate)
                 {
                     _session = session;
                     _dispatcher = dispatcher;
-                    _turnOffScreen = _defaultScreenOff;
+                    _turnOffScreen = _defaultScreenOff && session is not HarmonyPhoneControl;
                     _guardApplied = false;
                     _guardFaulted = false;
                 }
@@ -229,8 +248,8 @@ public sealed class PhoneControlService(
                     0,
                     0));
                 _displayLifetime = new CancellationTokenSource();
-                _displayTask = MaintainPhysicalScreenAsync(_displayLifetime.Token);
-                WriteLog(
+                _displayTask = session is HarmonyPhoneControl ? Task.CompletedTask : MaintainPhysicalScreenAsync(session, _displayLifetime.Token);
+                _log.TryWrite(
                     "control_pipeline",
                     PhoneReasonCodes.ControlReady,
                     "手机控制已就绪",
@@ -270,7 +289,7 @@ public sealed class PhoneControlService(
         => SendCoreAsync(kind, normalizedX, normalizedY, screenWidth, screenHeight, scrollDelta, unlockDigit, null, cancellationToken);
 
     private async ValueTask SendCoreAsync(PhoneInputCommandKind kind, float normalizedX, float normalizedY,
-        int screenWidth, int screenHeight, float scrollDelta, int unlockDigit, long? geometryRevision, CancellationToken cancellationToken)
+        int screenWidth, int screenHeight, float scrollDelta, int unlockDigit, long? geometryRevision, CancellationToken cancellationToken, long pointerId = PhoneTouchPointer.Right)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         PhoneInputDispatcher? dispatcher;
@@ -281,17 +300,21 @@ public sealed class PhoneControlService(
         {
             dispatcher = _dispatcher;
             expectedSession = _session;
-            deviceKey = _session?.DeviceKey;
+            deviceKey = _session?.DeviceKey ?? Snapshot.DeviceKey;
             state = Snapshot.State;
+            if (_vrConnectionManaged && state != PhoneControlState.Ready) { return; }
         }
 
         if (kind == PhoneInputCommandKind.PointerMove && state != PhoneControlState.Ready) { return; }
 
         if (state == PhoneControlState.Faulted && !string.IsNullOrWhiteSpace(deviceKey))
         {
-            await StartAsync(deviceKey, cancellationToken).ConfigureAwait(false);
+            await StartCoreAsync(deviceKey, expectedSession, recovering: true, cancellationToken).ConfigureAwait(false);
+            // Recover on a fresh press, but never replay a touch whose release may already have passed.
+            if (kind == PhoneInputCommandKind.PointerDown) { return; }
             lock (_stateGate)
             {
+                if (Snapshot.State != PhoneControlState.Ready || _session?.DeviceKey != deviceKey) { return; }
                 dispatcher = _dispatcher;
                 expectedSession = _session;
                 deviceKey = _session?.DeviceKey;
@@ -321,7 +344,7 @@ public sealed class PhoneControlService(
             Interlocked.Increment(ref _sequence),
             _turnOffScreen && kind == PhoneInputCommandKind.WakeScreen
                 ? PhoneInputCommandKind.WakeScreenWhileDisplayOff : kind,
-            _primaryPointerId,
+            pointerId,
             normalizedX,
             normalizedY,
             positioned ? screenWidth : 0,
@@ -336,26 +359,21 @@ public sealed class PhoneControlService(
         }
         catch (InputCommandSuppressedException exception)
         {
-            Publish(Snapshot with { ReasonCode = exception.ReasonCode, Message = "显示尺寸已变化，请松开触控后重新操作", Dispatch = dispatcher.Snapshot.Details }, expectedSession);
+            Publish(Snapshot with { ReasonCode = exception.ReasonCode, Message = "显示尺寸已变化，请松开触控后重新操作" }, expectedSession);
             throw new PhoneControlServiceException(exception.ReasonCode, "旧触摸已结束，请松开后重新操作", exception);
         }
         catch (InputQueueRejectedException exception)
         {
-            Publish(Snapshot with { ReasonCode = exception.ReasonCode, Message = "手机输入繁忙，本次指令未进入队列，请稍后重试", Dispatch = dispatcher.Snapshot.Details }, expectedSession);
+            Publish(Snapshot with { ReasonCode = exception.ReasonCode, Message = "手机输入繁忙，本次指令未进入队列，请稍后重试" }, expectedSession);
             throw new PhoneControlServiceException(exception.ReasonCode, "手机输入繁忙，本次指令未进入队列", exception);
         }
         catch (Exception exception) when (exception is AndroidConnectionException or IOException or InvalidOperationException)
         {
-            PhoneInputDispatcherSnapshot metrics = dispatcher.Snapshot;
             Publish(new PhoneControlSnapshot(
                 PhoneControlState.Faulted,
                 PhoneReasonCodes.ControlSendFailed,
                 "手机控制指令发送失败；下次操作会重新建立通道",
-                deviceKey,
-                metrics.SentCommands,
-                metrics.ReplacedPointerMoves,
-                metrics.LastQueueDelayMilliseconds)
-            { Dispatch = metrics.Details }, expectedSession);
+                deviceKey, 0, 0, 0), expectedSession);
             throw new PhoneControlServiceException(
                 PhoneReasonCodes.ControlSendFailed,
                 "手机控制指令发送失败",
@@ -364,17 +382,12 @@ public sealed class PhoneControlService(
 
         if (kind != PhoneInputCommandKind.PointerMove)
         {
-            PhoneInputDispatcherSnapshot metrics = dispatcher.Snapshot;
             Publish(new PhoneControlSnapshot(
                 PhoneControlState.Ready,
                 PhoneReasonCodes.ControlCommandSent,
                 kind is PhoneInputCommandKind.PointerUp or PhoneInputCommandKind.PointerCancel
                     ? "触摸终止指令已发送" : $"手机操作已发送：{CommandName(kind)}",
-                deviceKey,
-                metrics.SentCommands,
-                metrics.ReplacedPointerMoves,
-                metrics.LastQueueDelayMilliseconds)
-            { Dispatch = metrics.Details }, expectedSession);
+                deviceKey, 0, 0, 0), expectedSession);
         }
     }
 
@@ -385,17 +398,16 @@ public sealed class PhoneControlService(
         int screenWidth,
         int screenHeight,
         float scrollDelta = 0,
-        int unlockDigit = -1)
-        => QueueFromSteamVr(kind, normalizedX, normalizedY, screenWidth, screenHeight, scrollDelta, unlockDigit, null);
-
-    public void QueueFromSteamVr(PhoneInputCommandKind kind, float normalizedX, float normalizedY,
-        int screenWidth, int screenHeight, float scrollDelta, int unlockDigit, long? geometryRevision)
+        int unlockDigit = -1,
+        long? geometryRevision = null,
+        long pointerId = PhoneTouchPointer.Right)
     {
         if (kind == PhoneInputCommandKind.PointerMove && (_disposed || Snapshot.State != PhoneControlState.Ready)) { return; }
         if (kind == PhoneInputCommandKind.ToggleScreenGuard)
         {
             lock (_stateGate)
             {
+                if (_session is HarmonyPhoneControl) { return; }
                 ScreenGuardRequests++;
                 if (_pendingScreenGuardToggle) { CoalescedScreenGuardRequests++; }
                 _pendingScreenGuardToggle = !_pendingScreenGuardToggle;
@@ -409,10 +421,22 @@ public sealed class PhoneControlService(
             screenWidth,
             screenHeight,
             scrollDelta,
-            unlockDigit, geometryRevision, CancellationToken.None);
+            unlockDigit, geometryRevision, CancellationToken.None, pointerId);
         if (!pending.IsCompletedSuccessfully)
         {
             _ = ObserveSteamVrCommandAsync(pending);
+        }
+    }
+
+    internal ValueTask SendKeyboardAsync(DesktopKeyboardInput input, CancellationToken token)
+    {
+        lock (_stateGate)
+        {
+            if (_dispatcher == null || Snapshot.State != PhoneControlState.Ready)
+            { throw new PhoneControlServiceException(PhoneReasonCodes.ControlNotReady, "手机控制尚未就绪"); }
+            return _dispatcher.EnqueueAsync(new PhoneInputCommand(Interlocked.Increment(ref _sequence),
+                PhoneInputCommandKind.DesktopKeyboard, 0, 0, 0, 0, 0, DateTimeOffset.UtcNow)
+            { Keyboard = input }, token);
         }
     }
 
@@ -481,7 +505,6 @@ public sealed class PhoneControlService(
             _guardFaulted = false;
         }
 
-        PhoneInputDispatcherSnapshot? metrics = null;
         if (dispatcher is not null)
         {
             await dispatcher.DisposeAsync().ConfigureAwait(false);
@@ -491,29 +514,31 @@ public sealed class PhoneControlService(
         {
             try { await session.DisposeAsync().ConfigureAwait(false); }
             catch (Exception error) { sessionCleanupFailure = error; }
-            finally { if (dispatcher is not null) { metrics = dispatcher.Snapshot; } }
         }
-        else if (dispatcher is not null) { metrics = dispatcher.Snapshot; }
-        if (metrics is not null)
+        if (dispatcher?.Snapshot is { } metrics)
         {
+            ServerOutputDiagnostic? output;
+            ControlGeometryDiagnostic? geometry;
             lock (_stateGate)
             {
+                output = session?.ServerOutput;
+                geometry = session?.Geometry;
                 _diagnosticSnapshot = _diagnosticSnapshot with
                 {
                     SentCommands = metrics.SentCommands,
                     ReplacedPointerMoves = metrics.ReplacedPointerMoves,
                     LastQueueDelayMilliseconds = metrics.LastQueueDelayMilliseconds,
                     Dispatch = metrics.Details,
-                    ServerOutput = session?.ServerOutput,
-                    Geometry = session?.Geometry
+                    ServerOutput = output,
+                    Geometry = geometry
                 };
                 if (_failureHistory.Count > 0 && _failureHistory[^1].RecoveredAt is null)
                 {
                     _failureHistory[^1] = _failureHistory[^1] with
                     {
                         Dispatch = metrics.Details,
-                        ServerOutput = session?.ServerOutput,
-                        Geometry = session?.Geometry
+                        ServerOutput = output,
+                        Geometry = geometry
                     };
                 }
             }
@@ -527,13 +552,13 @@ public sealed class PhoneControlService(
                 PacketCount: metrics.SentCommands,
                 QueueDepth: metrics.ReliableQueueDepth,
                 ReplacedMoveCount: metrics.ReplacedPointerMoves)
-            { InputDispatch = metrics.Details, ServerOutput = session?.ServerOutput, ControlGeometry = session?.Geometry });
+            { InputDispatch = metrics.Details, ServerOutput = output, ControlGeometry = geometry });
         }
         if (sessionCleanupFailure is not null)
         { throw new PhoneControlServiceException("PHONE_CONTROL_CLEANUP_FAILED", "手机控制清理未完成，已保留诊断信息", sessionCleanupFailure); }
     }
 
-    private async Task MaintainPhysicalScreenAsync(CancellationToken cancellationToken)
+    private async Task MaintainPhysicalScreenAsync(IAndroidControlSession owner, CancellationToken cancellationToken)
     {
         bool appliedOff = false;
         long nextActivity = 0;
@@ -553,6 +578,7 @@ public sealed class PhoneControlService(
                     if (geometrySession?.SupportsGeometryRefresh == true)
                     {
                         long before = geometrySession.Geometry?.Revision ?? 0;
+                        await geometrySession.PrepareGeometryRefreshAsync(cancellationToken).ConfigureAwait(false);
                         if (!await SendDisplayCommandAsync(PhoneInputCommandKind.SynchronizeDisplayGeometry, cancellationToken).ConfigureAwait(false)) { continue; }
                         nextGeometry = Environment.TickCount64 + 2000;
                         if (geometrySession.Geometry is { } geometry)
@@ -600,7 +626,7 @@ public sealed class PhoneControlService(
                 if (appliedOff != desiredOff)
                 {
                     appliedOff = desiredOff;
-                    SetGuardState(desiredOff, false);
+                    SetGuardState(owner, desiredOff, false);
                 }
             }
             while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false));
@@ -608,9 +634,9 @@ public sealed class PhoneControlService(
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (Exception exception) when (exception is PhoneControlServiceException or AndroidConnectionException or IOException or InvalidOperationException)
         {
-            SetGuardState(false, true);
-            Publish(Snapshot with { State = PhoneControlState.Faulted, ReasonCode = PhoneReasonCodes.ControlSendFailed });
-            WriteLog("physical_screen", PhoneReasonCodes.ControlSendFailed,
+            SetGuardState(owner, false, true);
+            Publish(Snapshot with { State = PhoneControlState.Faulted, ReasonCode = PhoneReasonCodes.ControlSendFailed, FailureKind = ClassifyFailure(exception) }, owner);
+            _log.TryWrite("physical_screen", PhoneReasonCodes.ControlSendFailed,
                 "实体屏幕控制中断，请重新连接手机浮窗", Snapshot.DeviceKey);
         }
     }
@@ -641,10 +667,10 @@ public sealed class PhoneControlService(
         }
     }
 
-    private void SetGuardState(bool applied, bool faulted)
+    private void SetGuardState(IAndroidControlSession owner, bool applied, bool faulted)
     {
         lock (_stateGate) { _guardApplied = applied; _guardFaulted = faulted; }
-        Publish(Snapshot);
+        Publish(Snapshot, owner);
     }
 
     private void OnDispatchFault(IAndroidControlSession session, InputDispatchDiagnostic diagnostic)
@@ -668,11 +694,30 @@ public sealed class PhoneControlService(
             lock (_stateGate)
             {
                 if (expectedSession is not null && !ReferenceEquals(_session, expectedSession)) { return; }
+                if (expectedSession is not null && snapshot.State == PhoneControlState.Ready &&
+                    (Snapshot.State == PhoneControlState.Faulted || _vrConnectionManaged && Snapshot.State != PhoneControlState.Ready))
+                { return; }
+                // Writer, command waiter and guard can all finish reporting the same fault.
+                // The supervisor owns the recovery decision; retain late diagnostic evidence.
+                if (_vrConnectionManaged && expectedSession is not null &&
+                    Snapshot.ReasonCode is PhoneReasonCodes.ControlRecoveryUnavailable or
+                        PhoneReasonCodes.ControlRecoveryExhausted or PhoneReasonCodes.ControlReconnecting)
+                {
+                    snapshot = snapshot with
+                    {
+                        State = Snapshot.State,
+                        ReasonCode = Snapshot.ReasonCode,
+                        Message = Snapshot.Message,
+                        FailureKind = Snapshot.FailureKind
+                    };
+                }
                 snapshot = snapshot with { ScreenGuardEnabled = _guardApplied, ScreenGuardFaulted = _guardFaulted };
                 if (_session?.ServerOutput is { } evidence) { snapshot = snapshot with { ServerOutput = evidence }; }
                 if (_session?.Geometry is { } geometry) { snapshot = snapshot with { Geometry = geometry }; }
                 if (_dispatcher is { } dispatcher)
                 {
+                    if (snapshot.State == PhoneControlState.Faulted && dispatcher.Failure is { } failure)
+                    { snapshot = snapshot with { FailureKind = ClassifyFailure(failure) }; }
                     PhoneInputDispatcherSnapshot dispatch = dispatcher.Snapshot;
                     snapshot = snapshot with
                     {
@@ -707,6 +752,8 @@ public sealed class PhoneControlService(
                 else if (snapshot.State == PhoneControlState.Ready && _failureHistory.Count > 0 &&
                     _failureHistory[^1].RecoveredAt is null)
                 { _failureHistory[^1] = _failureHistory[^1] with { RecoveredAt = DateTimeOffset.UtcNow }; }
+                if (_vrConnectionManaged && snapshot.ReasonCode == PhoneReasonCodes.ControlSendFailed)
+                { snapshot = snapshot with { Message = "手机控制暂时中断" }; }
                 Snapshot = snapshot;
                 if (snapshot.ServerOutput is not null || snapshot.Dispatch is not null || snapshot.SentCommands > 0 ||
                     snapshot.ReplacedPointerMoves > 0 ||
@@ -718,20 +765,6 @@ public sealed class PhoneControlService(
 
             StateChanged?.Invoke(this, new PhoneControlChangedEventArgs(snapshot));
         }
-    }
-
-    private void WriteLog(
-        string eventName,
-        string reasonCode,
-        string message,
-        string? deviceKey)
-    {
-        _log.TryWrite(new AndroidConnectionLogEntry(
-            DateTimeOffset.UtcNow,
-            eventName,
-            reasonCode,
-            message,
-            deviceKey));
     }
 
     private static string CommandName(PhoneInputCommandKind kind) => kind switch

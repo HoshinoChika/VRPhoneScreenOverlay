@@ -22,19 +22,20 @@ internal sealed class VideoLatencyHistogram
         SampleCount++;
     }
 
-    public VideoLatencyDistribution Snapshot() => new(SampleCount, MissingSamples, RejectedSamples,
-        Mean, Percentile(0.95), Percentile(0.99));
-
-    private double? Percentile(double fraction)
+    public VideoLatencyDistribution Snapshot()
     {
-        if (SampleCount == 0) { return null; }
-        long target = (long)Math.Ceiling(SampleCount * fraction);
-        long cumulative = 0;
-        for (int i = 0; i < _buckets.Length; i++)
+        if (SampleCount == 0) { return new(0, MissingSamples, RejectedSamples, null, null, null); }
+        int bucket = 0;
+        long cumulative = _buckets[0];
+        double p95 = AdvanceTo(0.95);
+        double p99 = AdvanceTo(0.99);
+        return new(SampleCount, MissingSamples, RejectedSamples, Mean, p95, p99);
+
+        double AdvanceTo(double fraction)
         {
-            cumulative += _buckets[i];
-            if (cumulative >= target) { return i * 5d; }
+            long target = (long)Math.Ceiling(SampleCount * fraction);
+            while (cumulative < target && bucket < _buckets.Length - 1) { cumulative += _buckets[++bucket]; }
+            return bucket * 5d;
         }
-        return 5000;
     }
 }

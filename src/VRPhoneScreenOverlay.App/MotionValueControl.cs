@@ -56,6 +56,19 @@ public sealed class MotionValueControl : UserControl
         if (decimal.TryParse(_editor.Text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.CurrentCulture, out decimal value)) { SetValue(value, true); }
         else { RenderValue(); }
     }
+    internal void EnableWheelStepping()
+    {
+        int accumulated = 0;
+        _editor.MouseWheel += (_, e) =>
+        {
+            if (!_editor.Focused || e is HandledMouseEventArgs { Handled: true }) { return; }
+            if (e is HandledMouseEventArgs handled) { handled.Handled = true; }
+            accumulated += e.Delta;
+            int steps = accumulated / SystemInformation.MouseWheelScrollDelta;
+            accumulated %= SystemInformation.MouseWheelScrollDelta;
+            if (steps != 0) { Adjust(steps); }
+        };
+    }
     internal void Adjust(int steps) { Commit(); SetValue(_value + Increment * steps, true); }
 
     private void SetValue(decimal value, bool notify)

@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <PackageReference Include="Vortice.Direct3D11" />
+    <PackageReference Include="Vortice.Direct3D12" />
     <EmbeddedResource Include="Resources\UI\phone-disconnected.alpha" LogicalName="VRPhoneScreenOverlay.SteamVR.PhoneDisconnected" />
     <EmbeddedResource Include="Resources\UI\phone-connecting.alpha" LogicalName="VRPhoneScreenOverlay.SteamVR.PhoneConnecting" />
     <EmbeddedResource Include="Resources\UI\phone-failed.alpha" LogicalName="VRPhoneScreenOverlay.SteamVR.PhoneFailed" />
@@ -18,6 +19,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\..\action_manifest.json" LogicalName="ControllerDefaults.action_manifest.json" />
+    <EmbeddedResource Include="..\..\bindings\*.json" LogicalName="ControllerDefaults.%(Filename)%(Extension)" />
     <None Include="..\..\action_manifest.json"
           Link="action_manifest.json"
           CopyToOutputDirectory="PreserveNewest"

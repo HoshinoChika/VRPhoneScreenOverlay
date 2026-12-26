@@ -13,10 +13,6 @@ internal sealed partial class MainForm
     private bool _applyingMotion;
     private AppSettings _lastPersistedSettings = AppSettings.Default;
 
-    private static OpenVrPlayspaceMotionOptions MotionOptions(AppSettings settings) => new(
-        settings.PlayspaceFlingStrength, settings.PlayspaceGravity,
-        settings.PlayspaceFriction, settings.PlayspaceResetAllOffsets, settings.PlayspaceButtonResetDisabled);
-
     private void SetMotionControls(MotionPreferences value)
     {
         bool previous = _updatingSettingsControls;
@@ -119,6 +115,7 @@ internal sealed partial class MainForm
             if (!ExitCommitted) { _closeConfirmation.Description.Text = "正在结束操作并保存设置…"; }
             if (_wirelessView.DeviceManagerHost.Visible) { _wirelessView.DeviceManager.CancelEdit(); }
             await _uiOperations.StopAsync().ConfigureAwait(true);
+            await CloseDesktopPhoneAsync().ConfigureAwait(true);
             await _motionWriter.FlushAsync().ConfigureAwait(true);
         }
         catch
@@ -143,8 +140,8 @@ internal sealed partial class MainForm
         OnControllerDiscoveryShown(this, EventArgs.Empty);
         if (!IsDisposed && !Disposing)
         {
+            _immediateSettingsInProgress = false;
             SetOperationControls(enabled: true);
-            SetImmediateSettingControls(enabled: true);
         }
     }
 

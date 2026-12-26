@@ -14,6 +14,29 @@ internal sealed class ScrcpyVideoSessionFactory(
     private readonly ScrcpySessionLauncher _launcher = launcher;
     private readonly IAndroidConnectionLogSink _log = log;
 
+    public async ValueTask<(int Width, int Height)?> ReadDisplaySizeAsync(string? deviceKey, CancellationToken token)
+    {
+        if (!_connection.TryResolveReadyDevice(deviceKey, out ResolvedAndroidDevice device))
+        { throw new AndroidConnectionException(AndroidReasonCodes.VideoDeviceNotReady, "没有已授权且可用的安卓手机"); }
+        TimeSpan timeout = TimeSpan.FromSeconds(1);
+        AndroidDisplaySize size = default;
+        try
+        {
+            AdbCommandResult result = await _launcher.RunDeviceCommandAsync(device, ["shell", "wm", "size"],
+                timeout, OperationDeadline.Start(timeout), "ANDROID_VIDEO_SIZE_TIMEOUT", "读取视频显示尺寸超时", token).ConfigureAwait(false);
+            if (result.Succeeded && AndroidDisplaySize.TryParseWmSize(result.StandardOutput, out var parsed)) { size = parsed; }
+        }
+        catch (AndroidConnectionException) when (!token.IsCancellationRequested)
+        {
+            // An optional metadata read can fail even when the encoder is available.
+            // The normal video open still validates its own ADB transport.
+        }
+        token.ThrowIfCancellationRequested();
+        if (!_connection.TryResolveReadyDevice(device.DeviceKey, out var current) || current.SessionEpoch != device.SessionEpoch)
+        { throw new AndroidConnectionException(AndroidReasonCodes.VideoDeviceNotReady, "没有已授权且可用的安卓手机"); }
+        return (size.Width, size.Height);
+    }
+
     public async ValueTask<IAndroidVideoSession> OpenAsync(
         string? deviceKey,
         AndroidVideoOptions options,
@@ -45,7 +68,7 @@ internal sealed class ScrcpyVideoSessionFactory(
                 new ScrcpySessionLaunchRequest(
                     device,
                     ScrcpySessionKind.Video,
-                    scid => BuildServerArguments(device.Serial, scid, options),
+                    arguments => AddServerOptions(arguments, options),
                     deadline),
                 cancellationToken)
             .ConfigureAwait(false);
@@ -57,7 +80,7 @@ internal sealed class ScrcpyVideoSessionFactory(
                     deadline,
                     cancellationToken)
                 .ConfigureAwait(false);
-            WriteLog(
+            _log.TryWrite(
                 "video_connected",
                 AndroidReasonCodes.VideoConnected,
                 $"手机编码视频流已连接，编码 {handshake.Codec}",
@@ -145,7 +168,7 @@ internal sealed class ScrcpyVideoSessionFactory(
                     completedTimestamp,
                     out AndroidVideoClockSynchronizer? synchronizer))
             {
-                WriteLog(
+                _log.TryWrite(
                     "video_clock_synchronized",
                     AndroidReasonCodes.VideoClockSynchronized,
                     $"手机视频时钟已同步，往返 {synchronizer!.RoundTripDuration.TotalMilliseconds:F0} ms",
@@ -166,7 +189,7 @@ internal sealed class ScrcpyVideoSessionFactory(
 
     private AndroidVideoClockSynchronizer? LogVideoClockUnavailable(string deviceKey, string stage)
     {
-        WriteLog(
+        _log.TryWrite(
             "video_clock_unavailable",
             AndroidReasonCodes.VideoClockUnavailable,
             $"手机视频时钟暂不可同步，延迟数据不可用；阶段={stage}",
@@ -218,7 +241,7 @@ internal sealed class ScrcpyVideoSessionFactory(
             .ConfigureAwait(false);
         if (!wake.Succeeded)
         {
-            WriteLog(
+            _log.TryWrite(
                 "video_wake_failed",
                 wake.TimedOut ? AndroidReasonCodes.VideoWakeTimeout : AndroidReasonCodes.VideoWakeFailed,
                 "启动视频前唤醒手机失败，将继续尝试建立视频链路",
@@ -226,7 +249,7 @@ internal sealed class ScrcpyVideoSessionFactory(
             return;
         }
 
-        WriteLog(
+        _log.TryWrite(
             "video_wake_sent",
             AndroidReasonCodes.VideoWakeSent,
             "启动视频前已发送手机唤醒指令",
@@ -257,55 +280,16 @@ internal sealed class ScrcpyVideoSessionFactory(
         }
     }
 
-    private static string[] BuildServerArguments(
-        string serial,
-        int scid,
-        AndroidVideoOptions options)
+    internal static void AddServerOptions(List<string> arguments, AndroidVideoOptions options)
     {
-        List<string> arguments =
-        [
-            "-s",
-            serial,
-            "shell",
-            $"CLASSPATH={ScrcpyProtocolConstants.DeviceServerPath}",
-            "app_process",
-            "/",
-            "com.genymobile.scrcpy.Server",
-            ScrcpyProtocolConstants.ServerVersion,
-            $"scid={scid:x8}",
-            "log_level=info",
-            "video_codec=h264",
-            $"video_bit_rate={options.VideoBitrateBitsPerSecond.ToString(CultureInfo.InvariantCulture)}",
-            "audio=false",
-            $"max_fps={options.MaximumFramesPerSecond.ToString(CultureInfo.InvariantCulture)}",
-            "tunnel_forward=true",
-            "control=false",
-            "clipboard_autosync=false",
-        ];
-        if (options.MaximumSize > 0)
-        {
-            arguments.Add($"max_size={options.MaximumSize.ToString(CultureInfo.InvariantCulture)}");
-        }
-
-        if (!options.PowerOnDevice)
-        {
-            arguments.Add("power_on=false");
-        }
-
-        return [.. arguments];
-    }
-
-    private void WriteLog(
-        string eventName,
-        string reasonCode,
-        string message,
-        string deviceKey)
-    {
-        _log.TryWrite(new AndroidConnectionLogEntry(
-            DateTimeOffset.UtcNow,
-            eventName,
-            reasonCode,
-            message,
-            deviceKey));
+        arguments.Add("video_codec=h264");
+        arguments.Add($"video_bit_rate={options.VideoBitrateBitsPerSecond.ToString(CultureInfo.InvariantCulture)}");
+        arguments.Add("audio=false");
+        arguments.Add($"max_fps={options.MaximumFramesPerSecond.ToString(CultureInfo.InvariantCulture)}");
+        arguments.Add("tunnel_forward=true");
+        arguments.Add("control=false");
+        arguments.Add("clipboard_autosync=false");
+        if (options.MaximumSize > 0) { arguments.Add($"max_size={options.MaximumSize.ToString(CultureInfo.InvariantCulture)}"); }
+        if (!options.PowerOnDevice) { arguments.Add("power_on=false"); }
     }
 }

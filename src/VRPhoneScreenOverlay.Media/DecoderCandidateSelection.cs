@@ -8,13 +8,6 @@ public sealed record DecoderInitializationEvent(string Kind, string Phase, strin
 
 internal static class DecoderCandidateSelection
 {
-    internal static (T Resource, string Name) Select<T>(Func<(T Resource, string Name)?> hardware,
-        Func<(T Resource, string Name)?> software, Action<T> configure,
-        Action<DecoderInitializationEvent>? observe = null, Action<T>? releaseRejected = null,
-        bool softwareOnly = false, Func<(T Resource, string Name)?>? asynchronousSoftware = null) where T : class, IDisposable
-        => SelectCandidates(() => [hardware], () => [software], configure, observe, releaseRejected,
-            softwareOnly, asynchronousSoftware is null ? null : () => [asynchronousSoftware]);
-
     internal static (T Resource, string Name) SelectCandidates<T>(
         Func<IEnumerable<Func<(T Resource, string Name)?>>> hardware,
         Func<IEnumerable<Func<(T Resource, string Name)?>>> software, Action<T> configure,

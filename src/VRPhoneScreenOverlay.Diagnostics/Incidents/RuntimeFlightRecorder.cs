@@ -42,8 +42,7 @@ public sealed class RuntimeFlightRecorder : IDisposable
         _session = session;
         _sample = sample;
         _period = period;
-        FlightRecord initial = Snapshot();
-        _latest = new(initial, IncidentStorage.Serialize(initial, FlightJsonContext.Default.FlightRecord));
+        _latest = SerializeSnapshot();
         _worker = RunAsync(_stop.Token);
     }
 
@@ -68,25 +67,17 @@ public sealed class RuntimeFlightRecorder : IDisposable
                 }
                 if (_samples.Count == Capacity) { _samples.Dequeue(); _evicted++; }
                 _samples.Enqueue(new(++_sequence, DateTimeOffset.UtcNow, channels));
-                FlightRecord record = Snapshot();
-                byte[] json = JsonSerializer.SerializeToUtf8Bytes(record, FlightJsonContext.Default.FlightRecord);
-                while (json.Length > IncidentStorage.MaximumBytes)
-                {
-                    _samples.Dequeue();
-                    _evicted++;
-                    record = Snapshot();
-                    json = JsonSerializer.SerializeToUtf8Bytes(record, FlightJsonContext.Default.FlightRecord);
-                }
+                SerializedFlightRecord latest = SerializeSnapshot();
                 bool failed = channels.Any(c => c.State is "Faulted" or "Failed");
-                Volatile.Write(ref _latest, new SerializedFlightRecord(record, json));
+                Volatile.Write(ref _latest, latest);
                 if (failed && !_failureSaved)
                 {
-                    _failureSaved = await _session.SaveFlightBytesAsync("flight-failure.json", json, durable: true, token).ConfigureAwait(false);
+                    _failureSaved = await _session.SaveFlightBytesAsync("flight-failure.json", latest.Json, durable: true, token).ConfigureAwait(false);
                     if (!_failureSaved) { _persistenceFailures++; }
                 }
                 if (_sequence % 2 == 0 || failed)
                 {
-                    if (!await _session.SaveFlightBytesAsync("flight-record.json", json, durable: false, token).ConfigureAwait(false))
+                    if (!await _session.SaveFlightBytesAsync("flight-record.json", latest.Json, durable: false, token).ConfigureAwait(false))
                     { _persistenceFailures++; }
                 }
             } while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false));
@@ -108,6 +99,18 @@ public sealed class RuntimeFlightRecorder : IDisposable
     private static string Token(string value) => value.Length is > 0 and <= 80 &&
         value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ? value : "invalid-token";
 
+    private SerializedFlightRecord SerializeSnapshot()
+    {
+        while (true)
+        {
+            FlightRecord record = Snapshot();
+            byte[] json = JsonSerializer.SerializeToUtf8Bytes(record, FlightJsonContext.Default.FlightRecord);
+            if (json.Length <= IncidentStorage.MaximumBytes) { return new(record, json); }
+            _samples.Dequeue();
+            _evicted++;
+        }
+    }
+
     private FlightRecord Snapshot() => new(_session.SessionId, Capacity, _evicted, _collectionFailures,
         _persistenceFailures, _samples.ToArray());
 
@@ -120,7 +123,10 @@ public sealed class RuntimeFlightRecorder : IDisposable
         {
             _worker.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
             using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(2));
-            _ = _session.SaveFlightAsync("flight-record.json", Snapshot(), deadline.Token).AsTask().GetAwaiter().GetResult();
+            var latest = LatestSerialized;
+            if (latest.Record.CollectionFailures != _collectionFailures || latest.Record.PersistenceFailures != _persistenceFailures)
+            { latest = SerializeSnapshot(); }
+            _ = _session.SaveFlightBytesAsync("flight-record.json", latest.Json, durable: true, deadline.Token).AsTask().GetAwaiter().GetResult();
         }
         catch (Exception error) when (error is OperationCanceledException or TimeoutException) { }
         finally { _stop.Dispose(); }

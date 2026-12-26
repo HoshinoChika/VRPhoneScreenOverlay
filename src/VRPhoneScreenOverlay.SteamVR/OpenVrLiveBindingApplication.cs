@@ -109,7 +109,7 @@ public sealed class OpenVrLiveBindingApplication : IBindingLiveApplication
             if (data.Length + length > 1_048_576) { throw new InvalidDataException("SteamVR binding response is too large."); }
             await data.WriteAsync(buffer.AsMemory(0, length), token).ConfigureAwait(false);
         }
-        return JsonNode.Parse(data.ToArray()) as JsonObject ?? throw new InvalidDataException("Invalid SteamVR binding response.");
+        return JsonNode.Parse(data.GetBuffer().AsSpan(0, (int)data.Length)) as JsonObject ?? throw new InvalidDataException("Invalid SteamVR binding response.");
     }
 
     private static Task<JsonObject> ReadActionsAsync(HttpClient client, CancellationToken token) =>
@@ -140,7 +140,12 @@ public sealed class OpenVrLiveBindingApplication : IBindingLiveApplication
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!_inputSuspended)
             {
-                lock (OpenVrRuntimeHost.ApiGate) { OpenVrRuntimeHost.Events.BeginBindingChange(); }
+                // Drain the previous motion write before switching bindings, without
+                // making phone input wait behind a driver-stalled chaperone call.
+                if (!Monitor.TryEnter(OpenVrRuntimeHost.MotionWrites, TimeSpan.FromSeconds(2)))
+                { throw new InvalidOperationException("SteamVR playspace preview is busy"); }
+                try { lock (OpenVrRuntimeHost.ApiGate) { OpenVrRuntimeHost.Events.BeginBindingChange(); } }
+                finally { Monitor.Exit(OpenVrRuntimeHost.MotionWrites); }
                 _inputSuspended = true;
             }
             using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

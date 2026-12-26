@@ -28,7 +28,7 @@ public sealed class DeepSeekTranslationService(IIncidentRecorder? incident = nul
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return _builtIn ??= new CloudTranslationClient(_cloudHttp, configuration, _identity.GetAsync);
+            return _builtIn ??= new CloudTranslationClient(_cloudHttp, configuration, _identity.GetAsync, incident);
         }
     }
 

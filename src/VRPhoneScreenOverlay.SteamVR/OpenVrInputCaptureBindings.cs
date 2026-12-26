@@ -13,15 +13,15 @@ internal static class OpenVrInputCaptureBindings
     {
         string handName = hand == OpenVrControllerHand.Left ? "left" : "right";
         string prefix = "/user/hand/" + handName;
-        JsonNode? previous = binding["bindings"]?[ActionSet]?["sources"]?.DeepClone();
+        JsonArray? previous = binding["bindings"]?[ActionSet]?["sources"] as JsonArray;
         JsonArray sources = [];
-        HashSet<string> paths = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string>? selectedPaths = fallback is null ? null : new(StringComparer.OrdinalIgnoreCase);
         HashSet<string> components = new(StringComparer.OrdinalIgnoreCase);
         HashSet<string> physicalSlots = new(StringComparer.OrdinalIgnoreCase);
         // Selected user/default semantics win. Fallback fills absent physical
         // controls; driver metadata can additionally expose raw analog slots.
-        AddExistingSources(binding, prefix, sources, paths, components, physicalSlots, false);
-        if (fallback is not null) { AddExistingSources(fallback, prefix, sources, paths, components, physicalSlots, true); }
+        AddBindingSources(binding, missingPathsOnly: false);
+        if (fallback is not null) { AddBindingSources(fallback, missingPathsOnly: true); }
         if (profile?["input_source"] is JsonObject inputs)
         {
             foreach ((string path, JsonNode? description) in inputs)
@@ -50,38 +50,46 @@ internal static class OpenVrInputCaptureBindings
                     ["mode"] = mode,
                     ["inputs"] = new JsonObject { [slot] = new JsonObject { ["output"] = OutputForSlot(slot) } },
                 });
-                paths.Add(prefix + path);
             }
         }
-        if (previous is JsonArray)
+        if (previous is not null)
         {
-            JsonObject retained = new() { ["bindings"] = new JsonObject { ["/actions/main"] = new JsonObject { ["sources"] = previous } } };
-            AddExistingSources(retained, prefix, sources, paths, components, physicalSlots, false, true);
+            AddSources(previous, missingSlotsOnly: true);
+            foreach (JsonNode? source in previous)
+            {
+                string? path = source?["path"]?.GetValue<string>();
+                if (path is not null && !path.StartsWith(prefix + "/", StringComparison.Ordinal)) { sources.Add(source!.DeepClone()); }
+            }
         }
         binding["bindings"]![ActionSet] = new JsonObject { ["sources"] = sources };
-    }
 
-    private static void AddExistingSources(JsonNode binding, string prefix, JsonArray sources, HashSet<string> paths,
-        HashSet<string> components, HashSet<string> physicalSlots, bool missingPathsOnly, bool missingSlotsOnly = false)
-    {
-        if (binding["bindings"] is not JsonObject sets) { return; }
-        IEnumerable<JsonNode?> ordered = new[] { sets["/actions/main"] }.Concat(
-            sets.Where(pair => pair.Key is not "/actions/main" and not ActionSet).Select(pair => pair.Value));
-        HashSet<string> selectedPaths = new(paths, StringComparer.OrdinalIgnoreCase);
-        foreach (JsonNode? set in ordered)
+        void AddBindingSources(JsonNode document, bool missingPathsOnly)
         {
-            if (set?["sources"] is not JsonArray existing) { continue; }
+            if (document["bindings"] is not JsonObject sets) { return; }
+            AddSources(sets["/actions/main"]?["sources"] as JsonArray, missingPathsOnly);
+            foreach ((string name, JsonNode? set) in sets)
+            {
+                if (name is not "/actions/main" and not ActionSet)
+                { AddSources(set?["sources"] as JsonArray, missingPathsOnly); }
+            }
+        }
+
+        void AddSources(JsonArray? existing, bool missingPathsOnly = false, bool missingSlotsOnly = false)
+        {
+            if (existing is null) { return; }
             foreach (JsonNode? source in existing)
             {
                 string? path = source?["path"]?.GetValue<string>();
                 if (path is null || !path.StartsWith(prefix + "/input/", StringComparison.Ordinal) ||
-                    source?["inputs"] is not JsonObject inputs || (missingPathsOnly && selectedPaths.Contains(path))) { continue; }
-                JsonObject copy = (JsonObject)source.DeepClone();
+                    source?["inputs"] is not JsonObject inputSlots || (missingPathsOnly && selectedPaths!.Contains(path))) { continue; }
+                JsonObject captured = [];
+                JsonObject copy = new(source.Options);
+                foreach ((string key, JsonNode? value) in source.AsObject())
+                { copy.Add(key, ReferenceEquals(value, inputSlots) ? captured : value?.DeepClone()); }
                 OpenVrBindingParameterPolicy.KeepSamplingParameters(copy);
                 string mode = copy["mode"]?.GetValue<string>() ?? "unknown";
                 string parameters = copy["parameters"]?.ToJsonString() ?? "";
-                JsonObject captured = [];
-                foreach ((string slot, JsonNode? input) in inputs)
+                foreach ((string slot, JsonNode? input) in inputSlots)
                 {
                     if (input?["output"] is not null)
                     {
@@ -94,9 +102,8 @@ internal static class OpenVrInputCaptureBindings
                 }
                 if (captured.Count > 0)
                 {
-                    copy["inputs"] = captured;
                     sources.Add(copy);
-                    paths.Add(path);
+                    if (!missingPathsOnly && !missingSlotsOnly) { selectedPaths?.Add(path); }
                 }
             }
         }

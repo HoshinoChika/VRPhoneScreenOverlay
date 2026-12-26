@@ -83,6 +83,8 @@ public sealed record AndroidDeviceDetails(
 {
     public AndroidDeviceCapabilities Capabilities { get; init; } = AndroidDeviceCapabilities.Unknown;
 
+    public bool IsHarmony { get; init; }
+
     public int NativeDisplayWidth { get; init; }
 
     public int NativeDisplayHeight { get; init; }

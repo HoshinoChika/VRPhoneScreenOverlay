@@ -1,5 +1,9 @@
 namespace VRPhoneScreenOverlay.Contracts;
 
+public readonly record struct ShortcutObservation(long Tick, string Key, bool PressActive, bool Down,
+    bool HoldActive, bool Held, int PressError, int HoldError, string PhoneGate, bool Armed,
+    bool EligibleSincePress, string Outcome);
+
 public sealed record InputBlockCount(string Reason, long Samples);
 
 public sealed record PhoneInputPathDiagnostic(string SessionId, DateTimeOffset CapturedAt,
@@ -15,6 +19,10 @@ public sealed record PhoneInputPathDiagnostic(string SessionId, DateTimeOffset C
     public bool ObserverActive { get; init; }
     public bool ObserverPressed { get; init; }
     public bool AwaitingFreshVideoFrame { get; init; }
+    public IReadOnlyList<ShortcutObservation> ShortcutEdges { get; init; } = [];
+    public string? LastPhoneShortcutDispatch { get; init; }
+    public long LastPhoneShortcutDispatchTick { get; init; }
+    public long ShortcutEdgesOverwritten { get; init; }
     public long RecallRequests { get; init; }
     public long RecallCompleted { get; init; }
     public string? LastRecallReason { get; init; }

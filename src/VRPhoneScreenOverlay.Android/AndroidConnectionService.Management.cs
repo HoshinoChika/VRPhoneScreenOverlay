@@ -14,6 +14,28 @@ internal sealed partial class AndroidConnectionService
     private readonly HashSet<string> _automaticDeviceKeys = new(StringComparer.Ordinal);
     private bool _automaticPreferencesLoaded;
     private string? _lastWirelessServices;
+    private readonly Func<string, CancellationToken, ValueTask<string>>? _discoverLan;
+    private bool _wirelessRouteMismatch;
+
+    private void NetworkChanged(object? sender, EventArgs args) => _managedReconnectRetry.NetworkChanged();
+
+    private async ValueTask<string?> ReadConnectServicesAsync(string? service, CancellationToken token)
+    {
+        string? services = null;
+        try
+        {
+            IAdbCommandRunner runner = _managedRunner ??= await _managedRunnerFactory(token).ConfigureAwait(false);
+            var result = await runner.RunAsync(["mdns", "services"], TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
+            if (result.Succeeded) { services = result.StandardOutput; }
+        }
+        catch (Exception error) when (error is AndroidConnectionException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        { /* A ready phone remains usable without address discovery. */ }
+        if (service is not null && _discoverLan is not null && ConnectionPreferencesStore.ResolveEndpoints(service, services).Length == 0)
+        {
+            return await _discoverLan("_adb-tls-connect._tcp", token).ConfigureAwait(false);
+        }
+        return services;
+    }
 
     private async ValueTask InitializeConnectionPreferencesAsync(CancellationToken cancellationToken)
     {
@@ -33,24 +55,23 @@ internal sealed partial class AndroidConnectionService
         {
             ConnectionPreferences preferences = _connectionPreferences.Value;
             AndroidConnectionSnapshot current = Snapshot;
-            ManagedAndroidDevice[] available = current.Devices.Where(device => device.Status is AndroidDeviceStatus.Ready or AndroidDeviceStatus.Unauthorized)
+            var detected = current.Devices.Where(device => device.Status is AndroidDeviceStatus.Ready or AndroidDeviceStatus.Unauthorized)
                 .Where(device => ConnectionPreferencesStore.Supports(preferences.Method, device.Transport))
-                .GroupBy(device => device.PhysicalDeviceKey ?? "route:" + device.DeviceKey).Select(group => group
-                    .OrderByDescending(device => device.IsSelected).ThenByDescending(device => device.Status == AndroidDeviceStatus.Ready).First()).Select(device =>
+                .ToLookup(device => device.PhysicalDeviceKey ?? "route:" + device.DeviceKey, StringComparer.Ordinal);
+            var available = detected.Select(group =>
             {
-                SavedAndroidConnection? saved = preferences.Devices.Where(value => value.Transport == device.Transport && AndroidPhysicalDeviceIdentity.Saved(value) == (device.PhysicalDeviceKey ?? "route:" + device.DeviceKey))
+                AndroidDeviceView device = group.OrderByDescending(value => value.IsSelected)
+                    .ThenByDescending(value => value.Status == AndroidDeviceStatus.Ready).First();
+                SavedAndroidConnection? saved = preferences.Devices.Where(value => value.Transport == device.Transport && AndroidPhysicalDeviceIdentity.Saved(value) == group.Key)
                     .OrderByDescending(value => value.LastConnectedAt).FirstOrDefault();
                 return new ManagedAndroidDevice(device.DeviceKey, saved?.CustomName ?? device.DisplayName, device.Model, device.Transport, true,
                     device.Status, device.IsSelected && current.IsReady, saved?.AutoConnect == true, saved?.LastConnectedAt, saved?.CustomName);
-            }).ToArray();
-            HashSet<string> detected = current.Devices.Where(device => device.Status is AndroidDeviceStatus.Ready or AndroidDeviceStatus.Unauthorized)
-                .Where(device => ConnectionPreferencesStore.Supports(preferences.Method, device.Transport))
-                .Select(device => device.PhysicalDeviceKey ?? "route:" + device.DeviceKey).ToHashSet(StringComparer.Ordinal);
-            ManagedAndroidDevice[] history = preferences.Devices.Where(saved => ConnectionPreferencesStore.Supports(preferences.Method, saved.Transport) && saved.LastConnectedAt is not null && !detected.Contains(AndroidPhysicalDeviceIdentity.Saved(saved)))
+            });
+            var history = preferences.Devices.Where(saved => ConnectionPreferencesStore.Supports(preferences.Method, saved.Transport) && saved.LastConnectedAt is not null && !detected.Contains(AndroidPhysicalDeviceIdentity.Saved(saved)))
                 .GroupBy(AndroidPhysicalDeviceIdentity.Saved).Select(group => group.OrderByDescending(saved => saved.LastConnectedAt).First())
                 .OrderByDescending(saved => saved.LastConnectedAt).Select(saved => new ManagedAndroidDevice(saved.DeviceKey,
                     saved.CustomName ?? saved.DisplayName, saved.Model, saved.Transport, false, AndroidDeviceStatus.Offline, false,
-                    saved.AutoConnect, saved.LastConnectedAt, saved.CustomName)).ToArray();
+                    saved.AutoConnect, saved.LastConnectedAt, saved.CustomName));
             return new(preferences.Method, [.. available, .. history]);
         }
     }
@@ -177,8 +198,9 @@ internal sealed partial class AndroidConnectionService
         using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopSource.Token);
         cancellationToken = linked.Token;
         SavedAndroidConnection? saved = _connectionPreferences.Value.Devices.FirstOrDefault(value => value.DeviceKey == deviceKey);
-        ManagedAndroidDevice? device = ManagementSnapshot.Devices.FirstOrDefault(value => value.DeviceKey == deviceKey) ??
-            ManagementSnapshot.Devices.FirstOrDefault(value => value.IsAvailable && PhysicalKey(value.DeviceKey) == PhysicalKey(deviceKey)) ??
+        IReadOnlyList<ManagedAndroidDevice> devices = ManagementSnapshot.Devices;
+        ManagedAndroidDevice? device = devices.FirstOrDefault(value => value.DeviceKey == deviceKey) ??
+            devices.FirstOrDefault(value => value.IsAvailable && PhysicalKey(value.DeviceKey) == PhysicalKey(deviceKey)) ??
             (saved is null ? null : new(saved.DeviceKey, saved.CustomName ?? saved.DisplayName, saved.Model, saved.Transport,
                 false, AndroidDeviceStatus.Offline, false, saved.AutoConnect, saved.LastConnectedAt, saved.CustomName));
         if (device is null) { throw new AndroidConnectionException("CONNECTION_DEVICE_UNKNOWN", "设备已不在列表中，请刷新设备"); }
@@ -193,15 +215,16 @@ internal sealed partial class AndroidConnectionService
         }
         if (saved is not { Transport: AndroidTransport.Network })
         { throw new AndroidConnectionException("CONNECTION_DEVICE_NOT_FOUND", "未发现设备，请插入 USB 数据线并允许调试后刷新设备"); }
-        IAdbCommandRunner runner = _managedRunner ??= await _managedRunnerFactory(cancellationToken).ConfigureAwait(false);
-        AdbCommandResult mdns = await runner.RunAsync(["mdns", "services"], TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
-        string? endpoint = ConnectionPreferencesStore.ResolveEndpoint(saved.ServiceName, mdns.Succeeded ? mdns.StandardOutput : null) ?? saved.Endpoint;
+        string? services = await ReadConnectServicesAsync(saved.ServiceName, cancellationToken).ConfigureAwait(false);
+        string[] endpoints = ConnectionPreferencesStore.ResolveEndpoints(saved.ServiceName, services);
+        if (endpoints.Length > 1) { throw new AndroidConnectionException("WIRELESS_AMBIGUOUS", "发现多个连接地址，请手动填写手机当前地址"); }
+        string? endpoint = endpoints.SingleOrDefault() ?? saved.Endpoint;
         if (endpoint is null || !WirelessAdbEndpoint.TryNormalize(endpoint, out _))
         { throw new AndroidConnectionException("CONNECTION_DEVICE_NOT_FOUND", "未发现无线设备，请重新开启无线调试并配对"); }
         AndroidOperationResult result = await ExecuteWirelessAsync(WirelessAdbOperation.Connect, endpoint, "", cancellationToken).ConfigureAwait(false);
         if (!result.Succeeded) { throw new AndroidConnectionException(result.ReasonCode, result.Message); }
         string endpointKey = AdbOutputParser.CreateDeviceKey(endpoint);
-        string? serviceName = WirelessAdbEndpoint.FindConnectService(mdns.StandardOutput, endpoint);
+        string? serviceName = WirelessAdbEndpoint.FindConnectService(services ?? string.Empty, endpoint);
         string? selectedKey = Snapshot.Devices.FirstOrDefault(value => value.DeviceKey == deviceKey || value.DeviceKey == endpointKey ||
             (serviceName is not null && value.DeviceKey == AdbOutputParser.CreateDeviceKey(serviceName)))?.DeviceKey;
         if (selectedKey is null) { throw new AndroidConnectionException("CONNECTION_DEVICE_NOT_FOUND", "无线连接尚未就绪，请刷新设备后重试"); }
@@ -269,10 +292,10 @@ internal sealed partial class AndroidConnectionService
             list.Devices.Any(device => device.Status == AndroidDeviceStatus.Ready &&
                 (device.DeviceKey == _manualDeviceKey || device.DeviceKey == _activeDeviceKey)) ||
             ConnectionPreferencesStore.SelectAutomatic(list.Devices, preferences) is not null)
-        { _managedReconnectRetry.Reset(); return false; }
+        { _managedReconnectRetry.Reset(); _wirelessRouteMismatch = false; return false; }
         SavedAndroidConnection[] candidates = preferences.Devices.Where(device => device.AutoConnect && device.LastConnectedAt is not null &&
             device.Transport == AndroidTransport.Network).OrderByDescending(device => device.LastConnectedAt).ToArray();
-        if (candidates.Length == 0) { return false; }
+        if (candidates.Length == 0) { _wirelessRouteMismatch = false; return false; }
         SavedAndroidConnection? candidate = null;
         long now = Environment.TickCount64;
         for (int offset = 0; offset < candidates.Length; offset++)
@@ -284,12 +307,13 @@ internal sealed partial class AndroidConnectionService
             break;
         }
         if (candidate is null) { return false; }
+        _wirelessRouteMismatch = false;
         bool connected = false;
         try
         {
             IAdbCommandRunner runner = _managedRunner ??= await _managedRunnerFactory(cancellationToken).ConfigureAwait(false);
-            AdbCommandResult mdns = await runner.RunAsync(["mdns", "services"], TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
-            string[] endpoints = ConnectionPreferencesStore.ResolveEndpoints(candidate.ServiceName, mdns.Succeeded ? mdns.StandardOutput : null);
+            string? services = await ReadConnectServicesAsync(candidate.ServiceName, cancellationToken).ConfigureAwait(false);
+            string[] endpoints = ConnectionPreferencesStore.ResolveEndpoints(candidate.ServiceName, services);
             // A conflicting advertisement must not silently choose the first address
             // or fall back to an old one. Only an absent match may use saved history.
             if (endpoints.Length > 1) { return false; }
@@ -299,6 +323,7 @@ internal sealed partial class AndroidConnectionService
             string output = result.StandardOutput.TrimStart();
             connected = result.Succeeded && (output.StartsWith("connected to ", StringComparison.OrdinalIgnoreCase) ||
                 output.StartsWith("already connected to ", StringComparison.OrdinalIgnoreCase));
+            _wirelessRouteMismatch = !connected && WirelessLanDiscovery.RouteMismatch(normalized);
             return connected;
         }
         catch (Exception exception) when (exception is AndroidConnectionException or IOException or InvalidOperationException or System.ComponentModel.Win32Exception)

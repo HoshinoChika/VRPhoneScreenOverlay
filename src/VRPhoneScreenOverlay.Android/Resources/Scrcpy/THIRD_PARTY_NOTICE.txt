@@ -13,3 +13,10 @@ VRPhoneScreen Overlay applies third_party/scrcpy/vrphonescreen-user-activity.pat
 The patch adds control message type 127, which invokes scrcpy's existing
 Device.keepActive(displayId) method. The patch and build provenance are included
 in the source repository.
+
+On ACTION_CANCEL the patched controller sends the current contact set and clears its pointer table.
+The next gesture may start with either controller.
+
+The paste key is dispatched in wait-for-finish mode before processing the next clipboard write.
+
+The desktop-only desktop_keyboard option registers a boot keyboard through scrcpy UhidManager and routes editing keys through it once Android recognizes the device. A closed control connection removes the device. Unsupported devices retain SDK key injection.

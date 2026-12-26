@@ -7,10 +7,10 @@ namespace VRPhoneScreenOverlay.Android;
 internal sealed class ScrcpyAudioProtocolReader(Stream stream)
 {
     private const int _deviceNameFieldLength = 64;
-    private const int _packetHeaderLength = 12;
     private const int _maximumPacketLength = 1024 * 1024;
     private const ulong _configurationFlag = 1UL << 62;
     private const ulong _presentationTimeMask = (1UL << 61) - 1;
+    private readonly byte[] _header = new byte[12];
     private readonly Stream _stream = stream ?? throw new ArgumentNullException(nameof(stream));
 
     public async ValueTask<ScrcpyAudioHandshake> ReadHandshakeAsync(
@@ -49,10 +49,9 @@ internal sealed class ScrcpyAudioProtocolReader(Stream stream)
     public async ValueTask<AndroidAudioStreamItem> ReadNextAsync(
         CancellationToken cancellationToken)
     {
-        byte[] header = new byte[_packetHeaderLength];
-        await _stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
-        ulong presentationTimeAndFlags = BinaryPrimitives.ReadUInt64BigEndian(header.AsSpan(0, 8));
-        uint packetLengthRaw = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(8, 4));
+        await _stream.ReadExactlyAsync(_header, cancellationToken).ConfigureAwait(false);
+        ulong presentationTimeAndFlags = BinaryPrimitives.ReadUInt64BigEndian(_header.AsSpan(0, 8));
+        uint packetLengthRaw = BinaryPrimitives.ReadUInt32BigEndian(_header.AsSpan(8, 4));
         if (packetLengthRaw is 0 or > _maximumPacketLength)
         {
             throw new AndroidConnectionException(

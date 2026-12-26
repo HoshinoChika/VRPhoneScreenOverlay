@@ -17,6 +17,7 @@ public sealed class LatestAndroidVideoFrameReader : IAsyncDisposable
     private readonly Task _producer;
     private readonly Queue<AndroidLatestVideoFrame> _frames = new(_encodedFrameCapacity);
     private ExceptionDispatchInfo? _failure;
+    private bool _restartAtKeyFrame;
     private bool _completed;
     private bool _disposed;
     private long _droppedFrames;
@@ -170,6 +171,8 @@ public sealed class LatestAndroidVideoFrameReader : IAsyncDisposable
                     {
                         waitingForKeyFrame = true;
                         resynchronizing = true;
+                        if (_session is IVideoDependencyRecovery recovery)
+                        { await recovery.RecoverKeyFrameAsync(cancellationToken).ConfigureAwait(false); }
                     }
                     item = null!;
                 }
@@ -206,6 +209,18 @@ public sealed class LatestAndroidVideoFrameReader : IAsyncDisposable
     {
         lock (_gate)
         {
+            if (_restartAtKeyFrame)
+            {
+                if (!item.IsKeyFrame || configuration.Length == 0)
+                {
+                    item.Dispose();
+                    Interlocked.Increment(ref _droppedFrames);
+                    return false;
+                }
+                _restartAtKeyFrame = false;
+                generation++;
+            }
+
             bool byteOverflow = item.Payload.Length > EncodedByteCapacity - _queuedPayloadBytes;
             if (_frames.Count >= _encodedFrameCapacity || byteOverflow)
             {
@@ -229,6 +244,16 @@ public sealed class LatestAndroidVideoFrameReader : IAsyncDisposable
             _peakQueuedPayloadBytes = Math.Max(_peakQueuedPayloadBytes, _queuedPayloadBytes);
             SignalAvailable();
             return true;
+        }
+    }
+
+    public void RestartAtNextKeyFrame()
+    {
+        lock (_gate)
+        {
+            Interlocked.Add(ref _droppedFrames, _frames.Count);
+            ClearFrames();
+            _restartAtKeyFrame = true;
         }
     }
 

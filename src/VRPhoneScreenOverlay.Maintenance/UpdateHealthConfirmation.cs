@@ -22,13 +22,7 @@ internal static class UpdateHealthConfirmation
         {
             using FileStream input = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             byte[] bytes = new byte[_maximumBytes + 1];
-            int count = 0;
-            while (count < bytes.Length)
-            {
-                int read = input.Read(bytes, count, bytes.Length - count);
-                if (read == 0) { break; }
-                count += read;
-            }
+            int count = input.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
             if (count > _maximumBytes) { return false; }
             using JsonDocument document = JsonDocument.Parse(bytes.AsMemory(0, count));
             JsonElement root = document.RootElement;

@@ -15,8 +15,8 @@ internal static class OpenVrBindingParameterPolicy
     internal static void KeepSamplingParameters(JsonObject source)
     {
         if (source["parameters"] is not JsonObject parameters) { source.Remove("parameters"); return; }
-        foreach (string key in parameters.Select(pair => pair.Key).ToArray())
-        { if (!_samplingKeys.Contains(key)) { parameters.Remove(key); } }
+        for (int index = parameters.Count - 1; index >= 0; index--)
+        { if (!_samplingKeys.Contains(parameters.GetAt(index).Key)) { parameters.RemoveAt(index); } }
         if (parameters.Count == 0) { source.Remove("parameters"); }
     }
 

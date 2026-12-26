@@ -8,7 +8,7 @@ internal sealed partial class MainForm
     private void OnSteamVrStartupStateChanged(object? sender, SteamVrStartupChangedEventArgs args)
     {
         if (_notifications.Dispatch(nameof(OnSteamVrStartupStateChanged), () => OnSteamVrStartupStateChanged(sender, args))) { return; }
-        if (IsDisposed || Disposing || _startupService is null) { return; }
+        if (IsDisposed || Disposing) { return; }
         SteamVrStartupStatus current = _startupService.Snapshot;
         var previous = _startupSteamVrWarning;
         bool registrationOwnsWarning = previous is null || previous == _lastStartupRegistration;
@@ -40,16 +40,25 @@ internal sealed partial class MainForm
     private void OnBindingSynchronizationChanged(object? sender, BindingSynchronizationChangedEventArgs args)
     {
         if (_notifications.Dispatch(nameof(OnBindingSynchronizationChanged), () => OnBindingSynchronizationChanged(sender, args))) { return; }
-        ShowBindingSynchronizationStatus();
-        if (args.Snapshot.State == BindingSynchronizationState.Applied)
-        { OnBindingGuideRequested(sender, EventArgs.Empty); }
+        if (IsDisposed || Disposing) { return; }
+        BindingSynchronizationSnapshot snapshot = _bindingSynchronization.Snapshot;
+        if (snapshot.State == BindingSynchronizationState.Waiting) { return; }
+        Label status = _settingsView.HardwareBindingsStatus;
+        status.ForeColor = snapshot.State switch
+        {
+            BindingSynchronizationState.Failed => UiPalette.Danger,
+            BindingSynchronizationState.Applied => UiPalette.Success,
+            _ => UiPalette.TextSecondary,
+        };
+        status.Text = snapshot.State == BindingSynchronizationState.Failed
+            ? UserFacingErrorMessages.FromReason(snapshot.ReasonCode, snapshot.Message) : snapshot.Message;
     }
 
     private void OnSteamVrStartupWarningShown(object? sender, EventArgs args)
     {
         if (_startupSteamVrWarning is not { } warning)
         {
-            if (_startupService?.Snapshot is { Attempts: 0, Pending: true })
+            if (_startupService.Snapshot is { Attempts: 0, Pending: true })
             {
                 _startupOperationMessage = SteamVrStartupPresentation.Registering;
                 _operationStatus.Text = _startupOperationMessage;
@@ -62,22 +71,4 @@ internal sealed partial class MainForm
         _operationStatus.ForeColor = UiPalette.Danger;
     }
 
-    private void ShowBindingSynchronizationStatus()
-    {
-        if (_bindingSynchronization is null || _bindingGuideView.IsRestoringDefaults) { return; }
-        BindingSynchronizationSnapshot snapshot = _bindingSynchronization.Snapshot;
-        if (snapshot.State == BindingSynchronizationState.Waiting) { return; }
-        _bindingGuideView.OperationStatus.Text = snapshot.State switch
-        {
-            BindingSynchronizationState.Saved or BindingSynchronizationState.Applying => "正在应用绑定…",
-            BindingSynchronizationState.Failed => UserFacingErrorMessages.FromReason(snapshot.ReasonCode, snapshot.Message),
-            _ => snapshot.Message,
-        };
-        _bindingGuideView.OperationStatus.ForeColor = snapshot.State switch
-        {
-            BindingSynchronizationState.Failed => UiPalette.Danger,
-            BindingSynchronizationState.Applied => UiPalette.Success,
-            _ => UiPalette.TextSecondary,
-        };
-    }
 }

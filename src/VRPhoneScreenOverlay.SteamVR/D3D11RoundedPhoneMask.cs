@@ -16,7 +16,7 @@ internal sealed class D3D11RoundedPhoneMask : IDisposable
     private readonly int _width;
     private readonly int _height;
 
-    public D3D11RoundedPhoneMask(ID3D11Device device, ID3D11Texture2D?[] textures, int width, int height)
+    public D3D11RoundedPhoneMask(ID3D11Device device, ID3D11Texture2D?[] textures, int width, int height, bool classic = false)
     {
         _targets = new ID3D11RenderTargetView?[textures.Length];
         _width = width;
@@ -25,7 +25,7 @@ internal sealed class D3D11RoundedPhoneMask : IDisposable
         {
             _vertex = device.CreateVertexShader(Load("PhoneRoundedVertex"));
             _pixel = device.CreatePixelShader(Load("PhoneRoundedPixel"));
-            _geometry = device.CreateBuffer<Vector4>([new(width, height, Math.Min(width, height) * OpenVrPhoneShellGeometry.CornerRadius, 0)],
+            _geometry = device.CreateBuffer<Vector4>([new(width, height, Math.Min(width, height) * OpenVrPhoneShellGeometry.Radius(classic), 0)],
                 BindFlags.ConstantBuffer, ResourceUsage.Immutable);
             BlendDescription blend = BlendDescription.Opaque;
             blend.RenderTarget[0].RenderTargetWriteMask = ColorWriteEnable.Alpha;

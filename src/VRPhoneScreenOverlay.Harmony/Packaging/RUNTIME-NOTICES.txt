@@ -1,0 +1,22 @@
+Windows x64 HarmonyOS runtime
+
+Eclipse Temurin OpenJDK 17.0.21.1+2 JRE is supplied unmodified. License and
+third-party notices for its modules are in java/legal/. Release binaries and
+corresponding source archives are available from
+https://github.com/adoptium/temurin17-binaries/releases/tag/jdk-17.0.21.1%2B2
+Build scripts: https://github.com/adoptium/temurin-build/commit/8d9fd6fa96e5066571a13823b07c2934e5958d8b
+
+HOScrcpy SDK 1.0.18-beta
+Upstream: https://gitcode.com/OpenHarmonyToolkitsPlaza/HOScrcpy
+Binary origin and upstream MIT license text:
+https://github.com/ns-zzj/dsh-hos-scrcpy/blob/c2f94df15542d471f8c5d9908a78e335041caa4f/THIRD_PARTY_NOTICES.md
+The upstream notice reports an incomplete copyright attribution and does not
+establish separate redistribution terms for the SDK binary.
+MIT License
+Copyright (c) [year] [fullname]
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

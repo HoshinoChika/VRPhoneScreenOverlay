@@ -2,7 +2,7 @@ using VRPhoneScreenOverlay.Contracts;
 
 namespace VRPhoneScreenOverlay.SteamVR;
 
-internal sealed class OpenVrPhoneTouchState
+internal sealed class OpenVrPhoneTouchState(long pointerId = PhoneTouchPointer.Right)
 {
     private bool _previousTouch;
     private bool _dragging;
@@ -60,7 +60,7 @@ internal sealed class OpenVrPhoneTouchState
                 PhoneInputCommandKind.PointerDown,
                 pointerX,
                 pointerY)
-            { ScreenWidth = FrameWidth, ScreenHeight = FrameHeight };
+            { PointerId = pointerId, ScreenWidth = FrameWidth, ScreenHeight = FrameHeight };
             return true;
         }
 
@@ -72,7 +72,7 @@ internal sealed class OpenVrPhoneTouchState
                 PhoneInputCommandKind.PointerUp,
                 releaseX,
                 releaseY)
-            { ScreenWidth = FrameWidth, ScreenHeight = FrameHeight };
+            { PointerId = pointerId, ScreenWidth = FrameWidth, ScreenHeight = FrameHeight };
             ResetPointer(releaseX, releaseY);
             return true;
         }
@@ -99,7 +99,7 @@ internal sealed class OpenVrPhoneTouchState
                 PhoneInputCommandKind.PointerMove,
                 pointerX,
                 pointerY)
-            { ScreenWidth = FrameWidth, ScreenHeight = FrameHeight };
+            { PointerId = pointerId, ScreenWidth = FrameWidth, ScreenHeight = FrameHeight };
             _lastX = pointerX;
             _lastY = pointerY;
             _lastMoveTimestamp = timestamp;
@@ -131,7 +131,7 @@ internal sealed class OpenVrPhoneTouchState
             return false;
         }
 
-        command = new OpenVrPhoneInputCommand(kind, _lastX, _lastY) { ScreenWidth = FrameWidth, ScreenHeight = FrameHeight };
+        command = new OpenVrPhoneInputCommand(kind, _lastX, _lastY) { PointerId = pointerId, ScreenWidth = FrameWidth, ScreenHeight = FrameHeight };
         ResetPointer(_lastX, _lastY);
         return true;
     }

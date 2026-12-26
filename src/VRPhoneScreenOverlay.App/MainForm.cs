@@ -1,10 +1,8 @@
 using System.Drawing.Drawing2D;
 using VRPhoneScreenOverlay.Android;
 using VRPhoneScreenOverlay.App.Views;
-using VRPhoneScreenOverlay.Contracts;
 using VRPhoneScreenOverlay.Core;
 using VRPhoneScreenOverlay.Diagnostics;
-using VRPhoneScreenOverlay.Presentation;
 using VRPhoneScreenOverlay.Session;
 using VRPhoneScreenOverlay.Settings;
 using VRPhoneScreenOverlay.SteamVR;
@@ -14,6 +12,17 @@ namespace VRPhoneScreenOverlay.App;
 
 internal sealed partial class MainForm : ExitConfirmationForm
 {
+    internal void ConfigureSoftwareData(SoftwareDataCleanup cleanup, Action<SoftwareDataPreview> onCleanup)
+    {
+        _settingsView.ConfigureSoftwareData(cleanup, plan =>
+        {
+            if (ExitCommitted || _operationInProgress || _installingUpdate) { return false; }
+            onCleanup(plan);
+            ConfirmExit();
+            return true;
+        });
+    }
+
     private readonly UiNotificationDispatcher _notifications;
     protected override void ShowExitConfirmation()
     {
@@ -25,14 +34,6 @@ internal sealed partial class MainForm : ExitConfirmationForm
         _closeConfirmation.MinimizeButton.Focus();
     }
 
-    private enum PhoneOverlayButtonProgress
-    {
-        None,
-        Opening,
-        Closing,
-    }
-
-    private static readonly int[] _playspaceDragMultipliers = [1, 5, 10, 20, 40];
     private static readonly (DiagnosticIssueType Type, string Label)[] _diagnosticIssueTypes =
     [
         (DiagnosticIssueType.Video, "视频异常"),
@@ -45,9 +46,7 @@ internal sealed partial class MainForm : ExitConfirmationForm
         (DiagnosticIssueType.Other, "其他问题"),
     ];
     private readonly AppRuntime _runtime;
-    private readonly ISharingSession _sharing;
-    private readonly IAndroidConnectionService _phone;
-    private readonly IPhoneVideoDecodeProbeService _videoProbe;
+    private readonly PhonePlatformConnection _phone;
     private readonly IPhoneOverlayService _phoneOverlay;
     private readonly IPhoneAudioService _phoneAudio;
     private readonly IPhoneControlService _phoneControl;
@@ -58,10 +57,8 @@ internal sealed partial class MainForm : ExitConfirmationForm
     private readonly IUpdateService _updateService;
     private readonly IAnonymousDiagnosticsService _diagnosticsService;
     private readonly string? _connectionLogPath;
-    private Label _runtimeStatus = null!;
-    private Label _phoneStatus = null!;
+    private HomePageView _homePage = null!;
     private Label _phoneDetails = null!;
-    private Label _adbDetail = null!;
     private Label _videoStatus = null!;
     private Label _audioStatus = null!;
     private Label _controlStatus = null!;
@@ -75,7 +72,6 @@ internal sealed partial class MainForm : ExitConfirmationForm
     private Label _playspaceCoordinates = null!;
     private ListBox _deviceList = null!;
     private Button _refreshButton = null!;
-    private Button _videoProbeButton = null!;
     private ModernButton _phoneOverlayButton = null!;
     private Button _steamVrBindingsButton = null!;
     private Button _checkUpdateButton = null!;
@@ -93,20 +89,15 @@ internal sealed partial class MainForm : ExitConfirmationForm
     private Label _videoOperationStatus = null!;
     private ControllerBindingsView _bindingGuideView = null!;
     private int _bindingGuideRevision;
-    private Label _phoneName = null!;
     private CloseConfirmationView _closeConfirmation = null!;
-    private readonly OverlayWindowPolicy _windowPolicy = new();
-    private FixedSegmentSelector<ControllerHandPreference> _controllerHandSelector = null!;
-    private readonly PhoneBindingDefaultsService _bindingDefaults;
-    private readonly PhoneBindingSynchronizationService? _bindingSynchronization;
+    private readonly PhoneBindingSynchronizationService _bindingSynchronization;
     private OpenVrBindingResult? _startupSteamVrWarning;
     private OpenVrBindingResult? _lastStartupRegistration;
-    private readonly SteamVrStartupService? _startupService;
+    private readonly SteamVrStartupService _startupService;
     private CheckBox _playspaceDragToggle = null!;
-    private FixedStepSelector<VideoResolutionProfile> _resolutionSelector = null!;
-    private FixedStepSelector<int> _bitrateSelector = null!;
-    private FixedStepSelector<int> _frameRateSelector = null!;
-    private FixedSegmentSelector<UpdateChannel> _updateChannelSelector = null!;
+    private FixedChoiceDropDown<VideoResolutionProfile> _resolutionSelector = null!;
+    private FixedChoiceDropDown<int> _bitrateSelector = null!;
+    private FixedChoiceDropDown<int> _frameRateSelector = null!;
     private Button _applySettingsButton = null!;
     private Button _discardSettingsButton = null!;
     private Label _qualityStatus = null!;
@@ -124,16 +115,13 @@ internal sealed partial class MainForm : ExitConfirmationForm
     private AppSettings _pendingSettings;
     private bool _settingsDirty;
     private bool _aboutOperationInProgress;
-    private PhoneOverlayButtonProgress _phoneOverlayButtonProgress;
-    private readonly VrMenuService? _vrMenu;
+    private readonly VrMenuService _vrMenu;
     private UpdateRelease? _availableUpdate;
     private Icon? _windowIcon;
 
     public MainForm(
         AppRuntime runtime,
-        ISharingSession sharing,
-        IAndroidConnectionService phone,
-        IPhoneVideoDecodeProbeService videoProbe,
+        PhonePlatformConnection phone,
         IPhoneOverlayService phoneOverlay,
         IPhoneAudioService phoneAudio,
         IPhoneControlService phoneControl,
@@ -143,36 +131,36 @@ internal sealed partial class MainForm : ExitConfirmationForm
         IUpdateService updateService,
         IAnonymousDiagnosticsService diagnosticsService,
         string? connectionLogPath,
-        Func<string>? picoStatus = null, SettingsApplicationService? settingsApplication = null,
-        PhoneBindingSynchronizationService? bindingSynchronization = null, OpenVrBindingResult? startupSteamVrWarning = null,
-        string? updateRestartBlockedReason = null, SteamVrStartupService? startupService = null,
-        DiagnosticCaptureService? capture = null, VrMenuService? vrMenu = null, Func<Task>? armExitDeadline = null)
+        VrMenuService vrMenu,
+        SettingsApplicationService settingsApplication,
+        PhoneBindingSynchronizationService bindingSynchronization,
+        SteamVrStartupService startupService,
+        DiagnosticCaptureService capture,
+        Func<string>? picoStatus = null, OpenVrBindingResult? startupSteamVrWarning = null,
+        string? updateRestartBlockedReason = null, Func<Task>? armExitDeadline = null)
         : base(armExitDeadline)
     {
         _notifications = new(this);
         _vrMenu = vrMenu;
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _startupService = startupService;
+        _captureService = capture;
         _updateRestartBlockedReason = updateRestartBlockedReason is UpdateInstallAvailability.SharedAdbInUse or UpdateInstallAvailability.OwnerUnavailable or UpdateReasonCodes.RecoveryUnavailable or UpdateReasonCodes.HistoryCapacityExceeded or UpdateReasonCodes.InstallFailed
             ? updateRestartBlockedReason : null;
-        _sharing = sharing ?? throw new ArgumentNullException(nameof(sharing));
         _phone = phone ?? throw new ArgumentNullException(nameof(phone));
-        _videoProbe = videoProbe ?? throw new ArgumentNullException(nameof(videoProbe));
         _phoneOverlay = phoneOverlay ?? throw new ArgumentNullException(nameof(phoneOverlay));
         _phoneAudio = phoneAudio ?? throw new ArgumentNullException(nameof(phoneAudio));
         _phoneControl = phoneControl ?? throw new ArgumentNullException(nameof(phoneControl));
         _mediaSession = mediaSession ?? throw new ArgumentNullException(nameof(mediaSession));
         _playspaceDrag = playspaceDrag ?? throw new ArgumentNullException(nameof(playspaceDrag));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
-        _settingsApplication = settingsApplication ?? new SettingsApplicationService(settings, phoneOverlay, mediaSession, playspaceDrag, phone);
-        _bindingDefaults = new();
+        _settingsApplication = settingsApplication;
         _bindingSynchronization = bindingSynchronization;
         _startupSteamVrWarning = startupSteamVrWarning is { Succeeded: false } ? startupSteamVrWarning : null;
-        _lastStartupRegistration = startupService?.Snapshot.Registration;
-        if (_bindingSynchronization is not null) { _bindingSynchronization.Changed += OnBindingSynchronizationChanged; }
-        _connectionManagement = phone is IAndroidConnectionManagementService management
-            ? new(phone, management, mediaSession, () => BuildVideoOptions(_settings.Snapshot.Value),
-                () => (_vrMenu?.OpenRequested ?? _settings.Snapshot.Value.AutoOpenPhoneOverlay) && _settingsApplication.AutomaticVideoAllowed) : null;
+        _lastStartupRegistration = startupService.Snapshot.Registration;
+        _bindingSynchronization.Changed += OnBindingSynchronizationChanged;
+        _connectionManagement = new(phone, phone, mediaSession, () => BuildVideoOptions(_settings.Snapshot.Value),
+            () => _vrMenu.OpenRequested && _settingsApplication.AutomaticVideoAllowed);
         _updateService = updateService ?? throw new ArgumentNullException(nameof(updateService));
         _diagnosticsService = diagnosticsService ?? throw new ArgumentNullException(nameof(diagnosticsService));
         _connectionLogPath = connectionLogPath;
@@ -183,29 +171,29 @@ internal sealed partial class MainForm : ExitConfirmationForm
         _lastPersistedSettings = _pendingSettings;
 
         InitializeVisualTree(connectionLogPath is not null);
-        InitializeCapture(capture);
+        _bindingGuideView.KeyEditor.LoadMap(_settings.Snapshot.Value.ControllerKeys);
+        _bindingGuideView.SaveKeysButton.Click += OnSaveControllerKeys;
+        InitializeCapture();
         InitializeMemoryConsent();
         _settingsView.PicoStatusProvider = picoStatus;
-        if (_startupService is not null) { _settingsView.StartupStatusProvider = () => SteamVrStartupPresentation.Read(_startupService.Snapshot); }
+        _settingsView.StartupStatusProvider = () => SteamVrStartupPresentation.Read(_startupService.Snapshot);
         ApplyMotionRuntime(_motionRuntime);
 
-        _runtime.StateChanged += OnRuntimeStateChanged;
         _phone.StateChanged += OnPhoneStateChanged;
         _phoneOverlay.StateChanged += OnPhoneOverlayStateChanged;
         _phoneAudio.StateChanged += OnPhoneAudioStateChanged;
         _phoneControl.StateChanged += OnPhoneControlStateChanged;
         _mediaSession.StateChanged += OnPhoneMediaSessionStateChanged;
         _playspaceDrag.StateChanged += OnPlayspaceDragStateChanged;
-        if (_vrMenu is not null) { _vrMenu.StateChanged += OnVrMenuStateChanged; }
+        _vrMenu.StateChanged += OnVrMenuStateChanged;
         _settings.Changed += OnSettingsChanged;
-        if (_startupService is not null) { _startupService.StateChanged += OnSteamVrStartupStateChanged; }
+        _startupService.StateChanged += OnSteamVrStartupStateChanged;
         _settingsApplication.VideoRecoveryChanged += OnVideoRecoveryChanged;
         _deviceList.MouseClick += OnDeviceSelected;
         _deviceList.KeyDown += OnDeviceListKeyDown;
         _historyDeviceList.MouseClick += OnDeviceSelected;
         _historyDeviceList.KeyDown += OnDeviceListKeyDown;
         _refreshButton.Click += OnRefreshClicked;
-        _videoProbeButton.Click += OnVideoProbeClicked;
         _phoneOverlayButton.Click += OnPhoneOverlayClicked;
         _steamVrBindingsButton.Click += OnSteamVrBindingsClicked;
         _checkUpdateButton.Click += OnCheckUpdateClicked;
@@ -214,7 +202,6 @@ internal sealed partial class MainForm : ExitConfirmationForm
         _uploadDiagnosticsButton.Click += OnUploadDiagnosticsClicked;
         _cancelDiagnosticReportButton.Click += OnCancelDiagnosticReportClicked;
         _diagnosticIssueTypeComboBox.SelectedValueChanged += OnDiagnosticIssueTypeChanged;
-        _diagnosticDescriptionTextBox.TextChanged += OnDiagnosticIssueTypeChanged;
         _keepAwakeWhileGrabbedToggle.CheckedChanged += OnImmediateLockScreenSettingChanged;
         _vrUnlockKeypadToggle.CheckedChanged += OnImmediateLockScreenSettingChanged;
         _settingsView.AutoOpenToggle.CheckedChanged += OnAutomationSettingChanged;
@@ -223,13 +210,13 @@ internal sealed partial class MainForm : ExitConfirmationForm
         _settingsView.PicoToggle.CheckedChanged += OnAutomationSettingChanged;
         _settingsView.SteamVrToggle.CheckedChanged += OnAutomationSettingChanged;
         _steamVrBindingNotice.ReloadRequested += OnReloadLocalBindingRequested;
-        _controllerHandSelector.SelectedValueChanged += OnControllerHandChanged;
         _playspaceDragToggle.CheckedChanged += OnPlayspaceDragChanged;
-        _resolutionSelector.SelectedValueChanged += OnSettingChoiceChanged;
-        _bitrateSelector.SelectedValueChanged += OnSettingChoiceChanged;
-        _frameRateSelector.SelectedValueChanged += OnSettingChoiceChanged;
+        _resolutionSelector.SelectionCommitted += OnSettingChoiceChanged;
+        _bitrateSelector.SelectionCommitted += OnSettingChoiceChanged;
+        _frameRateSelector.SelectionCommitted += OnSettingChoiceChanged;
+        _videoView.Backend.SelectedValueChanged += OnSettingChoiceChanged;
+        _videoView.ShellSelector.SelectedValueChanged += OnSettingChoiceChanged;
         _uploadModeSelector.SelectedValueChanged += OnSettingChoiceChanged;
-        _updateChannelSelector.SelectedValueChanged += OnSettingChoiceChanged;
         _applySettingsButton.Click += OnApplySettingsClicked;
         _discardSettingsButton.Click += OnDiscardSettingsClicked;
         FormClosed += OnFormClosed;
@@ -277,7 +264,7 @@ internal sealed partial class MainForm : ExitConfirmationForm
         {
             DateTimeOffset windowEnd = DateTimeOffset.UtcNow;
             if (includeMemory == true) { SetControlText(_aboutPage.DiagnosticsStatus, "正在准备已同意的内存现场…"); }
-            ConsentedMemoryAttachment? attachment = includeMemory == true && _captureService is not null
+            ConsentedMemoryAttachment? attachment = includeMemory == true
                 ? await _captureService.PrepareConsentedUploadAsync(cancellationToken, windowEnd) : null;
             DiagnosticUploadContext context = CreateDiagnosticContext(userReport) with { MemoryAttachment = attachment, CollectionEnd = attachment?.WindowEnd ?? windowEnd };
             Progress<DiagnosticProgress> progress = new(value =>
@@ -328,7 +315,7 @@ internal sealed partial class MainForm : ExitConfirmationForm
             new(_lastUpdateCheckAt, _lastUpdateReason, _lastUpdateFailureKind, _lastUpdateHttpStatus),
             userReport, _connectionLogPath, _settingsApplication.VideoTrials,
             _settingsApplication.AutomaticVideoAllowed, _settingsApplication.VideoRecovery,
-            _bindingSynchronization?.SnapshotRetention, _startupService?.Snapshot, _phoneControl.FailureHistory, _mediaSession.StartupDiagnostic, _detectedController));
+            _bindingSynchronization.SnapshotRetention, _startupService.Snapshot, _phoneControl.FailureHistory, _mediaSession.StartupDiagnostic, _detectedController));
     }
 
     private async void OnOpenDiagnosticLogsClicked(object? sender, EventArgs eventArgs)
@@ -440,78 +427,6 @@ internal sealed partial class MainForm : ExitConfirmationForm
         }
     }
 
-    private static Button CreateButton(string text, Rectangle bounds)
-    {
-        return new Button
-        {
-            AutoSize = false,
-            Bounds = bounds,
-            Text = text,
-            FlatStyle = FlatStyle.Flat,
-            BackColor = UiPalette.LegacyButton,
-            ForeColor = Color.White,
-            UseVisualStyleBackColor = false,
-        };
-    }
-
-    private Label CreateFixedLabel(
-        string text,
-        Rectangle bounds,
-        Color foreColor,
-        ContentAlignment textAlign = ContentAlignment.TopLeft)
-    {
-        return new Label
-        {
-            AutoSize = false,
-            Bounds = bounds,
-            BackColor = BackColor,
-            ForeColor = foreColor,
-            Text = text,
-            TextAlign = textAlign,
-            UseMnemonic = false,
-        };
-    }
-
-    private Label CreateStatusDisplay(
-        string text,
-        Rectangle bounds,
-        Color foreColor,
-        FontStyle fontStyle = FontStyle.Regular)
-    {
-        return new Label
-        {
-            AutoSize = false,
-            Bounds = bounds,
-            BackColor = UiPalette.LegacyListBackground,
-            BorderStyle = BorderStyle.FixedSingle,
-            Font = new Font(Font, fontStyle),
-            ForeColor = foreColor,
-            Padding = new Padding(8, 5, 8, 5),
-            Text = text,
-            UseMnemonic = false,
-        };
-    }
-
-    private int MeasureFixedValueWidth(string longestText)
-    {
-        Size measured = TextRenderer.MeasureText(
-            longestText,
-            Font,
-            Size.Empty,
-            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
-        return Math.Max(80, measured.Width + 24);
-    }
-
-    private string FormatRuntimeStatus() =>
-        $"运行 {_runtime.Snapshot.State} · {_runtime.Snapshot.Reason.Code}";
-
-    private void OnRuntimeStateChanged(object? sender, AppRuntimeStateChangedEventArgs eventArgs)
-    {
-        if (_notifications.Dispatch(nameof(OnRuntimeStateChanged), () => OnRuntimeStateChanged(sender, eventArgs))) { return; }
-
-        SetControlText(_runtimeStatus, FormatRuntimeStatus());
-    }
-
     private void OnPhoneStateChanged(object? sender, AndroidConnectionChangedEventArgs eventArgs)
     {
         if (IsDisposed || Disposing)
@@ -527,31 +442,25 @@ internal sealed partial class MainForm : ExitConfirmationForm
 
     private void UpdatePhoneView(AndroidConnectionSnapshot snapshot)
     {
-        SetControlText(_phoneStatus, ConnectionStateName(snapshot.State));
+        _wirelessView.UpdateHarmonyDevices(snapshot);
+        RefreshAudioChoices();
+        _bitrateSelector.Enabled = _frameRateSelector.Enabled = !_operationInProgress && AndroidControlsAvailable;
+        _keepAwakeWhileGrabbedToggle.Enabled = _vrUnlockKeypadToggle.Enabled = _settingsView.ScreenOffToggle.Enabled =
+            CanUseImmediateSettings && AndroidControlsAvailable;
         string? phoneName = snapshot.Devices.FirstOrDefault(device => device.IsSelected)?.DisplayName
             ?? snapshot.SelectedDevice?.Model;
-        SetControlText(_adbDetail, snapshot.IsReady && !string.IsNullOrWhiteSpace(phoneName)
-            ? $"已连接 {phoneName}" : "未连接手机，请在连接管理里连接手机。");
-        _phoneStatus.ForeColor = snapshot.State switch
-        {
-            AndroidConnectionState.Ready => UiPalette.Success,
-            AndroidConnectionState.AuthorizationRequired => UiPalette.Warning,
-            AndroidConnectionState.WaitingForDevice or AndroidConnectionState.Discovering or
-                AndroidConnectionState.Connecting => UiPalette.Info,
-            _ => UiPalette.Danger,
-        };
-
         AndroidDeviceDetails? details = snapshot.SelectedDevice;
-        SetControlText(_phoneName, details is null ? "手机" : phoneName ?? details.Model);
-        SetControlText(_phoneDetails, details is null ? "未连接"
-            : $"ID {details.Model}\nAndroid {details.AndroidVersion} · {FormatDisplaySize(details)}");
+        _homePage.ShowConnection(snapshot.State, phoneName, _phone.Preferences.Enabled, details?.Transport);
+        if (snapshot.IsReady)
+        {
+            SetControlText(_phoneDetails, details is null ? "设备已就绪"
+                : _phone.Preferences.Enabled ? details.Model : $"ID {details.Model}  ·  Android {details.AndroidVersion}  ·  {FormatDisplaySize(details)}");
+        }
 
         _updatingDeviceList = true;
         try
         {
-            ConnectionManagementSnapshot management = _phone is IAndroidConnectionManagementService connectionManagement
-                ? connectionManagement.ManagementSnapshot : new(PhoneConnectionMethod.Usb, snapshot.Devices.Select(device => new ManagedAndroidDevice(
-                    device.DeviceKey, device.DisplayName, device.Model, device.Transport, true, device.Status, device.IsSelected, false, null)).ToArray());
+            ConnectionManagementSnapshot management = _phone.ManagementSnapshot;
             if (!_changingConnectionMethod)
             {
                 _updatingConnectionMethod = true;
@@ -561,7 +470,6 @@ internal sealed partial class MainForm : ExitConfirmationForm
             _wirelessView.SetDevices(management.Devices);
             if (_wirelessView.DeviceManagerHost.Visible && management.Devices.FirstOrDefault(device => device.DeviceKey == _wirelessView.DeviceManager.DeviceKey) is { } managed)
             { _wirelessView.DeviceManager.SetDevice(managed, management.Method != PhoneConnectionMethod.Usb, !managed.IsAvailable); }
-            UpdateVideoProbeButton();
             UpdatePhoneOverlayButton();
             RefreshResolutionSelector();
             UpdateQualityStatus();
@@ -606,7 +514,7 @@ internal sealed partial class MainForm : ExitConfirmationForm
                 if (_wirelessCompletion is { } completion) { await completion.Task; }
             }
             if (IsDisposed || Disposing || !_wirelessView.Visible || !CanSelectPhoneDevice) { return; }
-            ManagedAndroidDevice current = (_phone as IAndroidConnectionManagementService)?.ManagementSnapshot.Devices
+            ManagedAndroidDevice current = _phone.ManagementSnapshot.Devices
                 .FirstOrDefault(device => device.DeviceKey == item.Device.DeviceKey) ?? item.Device;
             _wirelessView.ShowDeviceManager(current, ReferenceEquals(list, _historyDeviceList));
         }
@@ -614,160 +522,96 @@ internal sealed partial class MainForm : ExitConfirmationForm
         finally { _openingDeviceManager = false; if (!_wirelessView.DeviceManagerHost.Visible) { _qrPausedForDevice = false; TryStartAutomaticQr(); } }
     }
 
-    private async void OnVideoProbeClicked(object? sender, EventArgs eventArgs)
-    {
-        await RunUiOperationAsync(
-            "正在检查手机视频、解码和显卡纹理…",
-            RunVideoProbeAsync).ConfigureAwait(true);
-    }
-
     private async void OnPhoneOverlayClicked(object? sender, EventArgs eventArgs)
     {
-        if (_vrMenu is not null)
+        bool open = !_vrMenu.OpenRequested;
+        await RunUiOperationAsync(open ? "正在打开 VR 浮窗…" : "正在关闭 VR 浮窗…", async token =>
         {
-            bool open = !_vrMenu.OpenRequested;
-            await RunUiOperationAsync(open ? "正在打开 VR 浮窗…" : "正在关闭 VR 浮窗…", async token =>
+            if (!open)
             {
-                await _vrMenu.SetOpenAsync(open, token, VrMenuRequestSource.MainWindow);
+                await _vrMenu.SetOpenAsync(false, token, VrMenuRequestSource.MainWindow);
                 ConfigurePhoneAutomation();
-                if (open) { _mediaSession.RequestAutomaticStart(); }
-                if (open && _phone.Snapshot.IsReady && !_settingsApplication.AutomaticVideoAllowed)
-                {
-                    // Explicit user opening retains the existing parameter-recovery
-                    // acknowledgement; background phone connections never bypass it.
-                    await StartPhoneOverlayAsync(_phone.Snapshot.SelectedDevice?.DeviceKey, token);
-                }
-                if (open && _settings.Snapshot.Value.MinimizeAfterOverlayOpened && !_closeConfirmation.Visible)
-                { MinimizeToTray(); }
-            });
-            UpdatePhoneOverlayButton();
-            return;
-        }
-        PhoneOverlayState state = _phoneOverlay.Snapshot.State;
-        bool closing = state is PhoneOverlayState.Starting or PhoneOverlayState.Running;
-        if (!closing && _wirelessOperation is not null && !_qrWaiting) { return; }
-        _phoneOverlayButtonProgress = closing
-            ? PhoneOverlayButtonProgress.Closing
-            : PhoneOverlayButtonProgress.Opening;
-        try
-        {
-            if (closing)
-            {
-                await RunUiOperationAsync(
-                    "正在关闭 SteamVR 手机浮窗…",
-                    StopPhoneOverlayAsync)
-                    .ConfigureAwait(true);
+                return;
             }
-            else
+            if (!await _displaySelection.SelectVrAsync(_vrMenu, CloseDesktopPhoneAsync, ConfigurePhoneAutomation, token)) { return; }
+            _mediaSession.RequestAutomaticStart();
+            if (_phone.Snapshot.IsReady && !_settingsApplication.AutomaticVideoAllowed)
             {
-                await RunUiOperationAsync(
-                    "正在打开 SteamVR 手机浮窗…",
-                    cancellationToken => StartPhoneOverlayAsync(
-                        _phone.Snapshot.SelectedDevice?.DeviceKey,
-                        cancellationToken)).ConfigureAwait(true);
+                // Explicit user opening retains the existing parameter-recovery
+                // acknowledgement; background phone connections never bypass it.
+                await StartPhoneOverlayAsync(_phone.Snapshot.SelectedDevice?.DeviceKey, token);
             }
-        }
-        finally
-        {
-            _phoneOverlayButtonProgress = PhoneOverlayButtonProgress.None;
-            if (!IsDisposed && !Disposing)
-            {
-                UpdatePhoneOverlayButton();
-            }
-        }
+            if (_settings.Snapshot.Value.MinimizeAfterOverlayOpened && !_closeConfirmation.Visible)
+            { MinimizeToTray(); }
+        });
     }
 
     private async void OnSteamVrBindingsClicked(object? sender, EventArgs eventArgs)
     {
-        await RunUiOperationAsync("即将打开桌面的 SteamVR 绑定编辑器；修改完成后返回功能页刷新绑定。", async token =>
+        await RunUiOperationAsync("即将在桌面打开 SteamVR 硬件绑定设置。", async token =>
         {
             OpenVrBindingResult result = await _phoneOverlay.OpenBindingUiAsync(token).ConfigureAwait(true);
             _operationStatus.Text = result.Succeeded
                 ? "已请求打开本软件的 SteamVR 手柄绑定选择页面。"
                 : UserFacingErrorMessages.FromReason(result.ReasonCode, result.Message);
             _operationStatus.ForeColor = result.Succeeded ? UiPalette.Success : UiPalette.Danger;
-        }, resultTarget: _bindingGuideView.OperationStatus).ConfigureAwait(true);
+        }, resultTarget: _settingsView.HardwareBindingsStatus).ConfigureAwait(true);
     }
 
-    private async void OnRestoreDefaultBindingsClicked(object? sender, EventArgs eventArgs)
+    private async void OnSaveControllerKeys(object? sender, EventArgs args)
     {
         if (_operationInProgress) { return; }
-        _bindingGuideRevision++; // Ignore any read already in flight.
-        _bindingGuideView.BeginRestoreDefaults();
-        try
+        await RunUiOperationAsync("正在保存按键…", async token =>
         {
-            await RunUiOperationAsync("正在恢复所有手柄的默认绑定并应用…", async token =>
-            {
-                _bindingGuideView.ControllerSelector.TryGetSelectedValue(out string selectedGroup);
-                if (_bindingSynchronization is not null)
-                { await _bindingSynchronization.RestoreDefaultsAsync(_detectedController, selectedGroup, token).ConfigureAwait(true); }
-                else { await _bindingDefaults.RestoreAsync(_detectedController, selectedGroup, token).ConfigureAwait(true); }
-                int revision = ++_bindingGuideRevision;
-                if (!_bindingGuideView.ControllerSelector.TryGetSelectedValue(out string selected)) { selected = "pico_controller"; }
-                ControllerBindingGuide guide = await ControllerBindingGuideService.ReadAsync(selected, token).ConfigureAwait(true);
-                if (!IsDisposed && !Disposing && revision == _bindingGuideRevision) { _bindingGuideView.SetGuide(DescribeSelectedGuide(guide, selected)); }
-                _operationStatus.Text = "所有手柄已恢复默认绑定并应用";
-                _operationStatus.ForeColor = UiPalette.Success;
-            }, resultTarget: _bindingGuideView.OperationStatus).ConfigureAwait(true);
-        }
-        catch (OperationCanceledException) when (_formLifetime.IsCancellationRequested) { }
-        catch (Exception)
-        {
-            if (!IsDisposed && !Disposing)
-            {
-                _bindingGuideView.OperationStatus.Text = "恢复默认绑定失败，请重试";
-                _bindingGuideView.OperationStatus.ForeColor = UiPalette.Danger;
-            }
-        }
-        finally
-        {
-            if (!IsDisposed && !Disposing) { _bindingGuideView.EndRestoreDefaults(); }
-        }
+            await _settings.SaveControllerKeysAsync(_bindingGuideView.KeyEditor.Draft, token);
+            _operationStatus.Text = "按键已保存";
+            _operationStatus.ForeColor = UiPalette.Success;
+        }, resultTarget: _bindingGuideView.OperationStatus).ConfigureAwait(true);
     }
 
-    private async void OnControllerHandChanged(object? sender, EventArgs eventArgs)
+    private async void OnRestoreFunctionBindingsClicked(object? sender, EventArgs eventArgs)
     {
-        if (_updatingSettingsControls || _operationInProgress || _immediateSettingsInProgress ||
-            !_controllerHandSelector.TryGetSelectedValue(out ControllerHandPreference hand)) { return; }
-        AppSettings videoDraft = _pendingSettings;
-        bool applied = false;
-        await RunUiOperationAsync("正在切换惯用手…", async cancellationToken =>
+        if (_operationInProgress) { return; }
+        await RunUiOperationAsync("正在恢复默认按键…", async token =>
         {
-            try
-            {
-                await ApplySettingsAsync(_settings.Snapshot.Value with { ControllerHand = hand }, cancellationToken);
-                applied = true;
-            }
-            finally
-            {
-                _pendingSettings = SettingsControlPolicy.RestoreVideoDraft(_settings.Snapshot.Value, videoDraft);
-                _settingsDirty = HasPendingApplyChanges(_pendingSettings, _settings.Snapshot.Value);
-                if (!IsDisposed && !Disposing) { RefreshSettingsControls(); }
-            }
+            await _settings.SaveControllerKeysAsync(VRPhoneScreenOverlay.Contracts.ControllerKeyMap.Default, token);
+            _bindingGuideView.KeyEditor.LoadMap(_settings.Snapshot.Value.ControllerKeys);
+            _operationStatus.Text = "默认按键已恢复";
+            _operationStatus.ForeColor = UiPalette.Success;
         }, resultTarget: _bindingGuideView.OperationStatus).ConfigureAwait(true);
-        if (applied && !IsDisposed && !Disposing) { OnBindingGuideRequested(sender, eventArgs); }
+    }
+
+    private async void OnRestoreHardwareBindingsClicked(object? sender, EventArgs eventArgs)
+    {
+        if (_operationInProgress) { return; }
+        await RunUiOperationAsync("正在恢复默认硬件绑定…", async token =>
+        {
+            _bindingGuideView.ControllerSelector.TryGetSelectedValue(out string selected);
+            await _bindingSynchronization.RestoreDefaultsAsync(_detectedController, selected, token);
+            bool pending = _bindingSynchronization.Snapshot.ReasonCode == "BINDING_DEFAULTS_PENDING";
+            _operationStatus.Text = pending ? "等待 SteamVR 就绪后恢复默认硬件绑定" : "默认硬件绑定已恢复";
+            _operationStatus.ForeColor = pending ? UiPalette.TextSecondary : UiPalette.Success;
+        }, resultTarget: _settingsView.HardwareBindingsStatus).ConfigureAwait(true);
     }
 
     private void OnSettingChoiceChanged(object? sender, EventArgs eventArgs)
     {
         if (_updatingSettingsControls ||
-            !_controllerHandSelector.TryGetSelectedValue(out ControllerHandPreference hand) ||
             !_resolutionSelector.TryGetSelectedValue(out VideoResolutionProfile resolution) ||
             !_bitrateSelector.TryGetSelectedValue(out int bitrate) ||
-            !_frameRateSelector.TryGetSelectedValue(out int frameRate) ||
-            !_updateChannelSelector.TryGetSelectedValue(out UpdateChannel updateChannel))
+            !_frameRateSelector.TryGetSelectedValue(out int frameRate))
         {
             return;
         }
 
         _pendingSettings = _pendingSettings with
         {
-            ControllerHand = hand,
             VideoResolutionPercent = resolution.Percent,
             VideoBitrateMbps = bitrate,
             VideoMaximumFramesPerSecond = frameRate,
+            ClassicPhoneShell = _videoView.ShellSelector.TryGetSelectedValue(out bool classic) && classic,
+            UseDx12 = _videoView.Backend.TryGetSelectedValue(out int backend) && backend == 1,
             VideoUploadMode = _uploadModeSelector.SelectedIndex switch { 1 => "staging", 2 => "direct", _ => "auto" },
-            UpdateChannel = updateChannel,
         };
         _settingsDirty = HasPendingApplyChanges(
             _pendingSettings,
@@ -829,18 +673,16 @@ internal sealed partial class MainForm : ExitConfirmationForm
 
     private async void OnBindingGuideRequested(object? sender, EventArgs eventArgs)
     {
-        if (_bindingGuideView.IsRestoringDefaults) { return; }
         int revision = ++_bindingGuideRevision;
         try
         {
             if (!_bindingGuideView.ControllerSelector.TryGetSelectedValue(out string controller)) { return; }
-            _bindingSynchronization?.RequestRetry();
+            _bindingSynchronization.RequestRetry();
             _bindingGuideView.BeginGuideRead();
             ControllerBindingGuide guide = await ControllerBindingGuideService.ReadAsync(controller, _formLifetime.Token);
             if (!IsDisposed && !Disposing && revision == _bindingGuideRevision)
             {
                 _bindingGuideView.SetGuide(DescribeSelectedGuide(guide, controller));
-                ShowBindingSynchronizationStatus();
             }
         }
         catch (OperationCanceledException) when (_formLifetime.IsCancellationRequested) { }
@@ -856,7 +698,7 @@ internal sealed partial class MainForm : ExitConfirmationForm
     private void OnVrMenuStateChanged(object? sender, EventArgs args)
     {
         if (_notifications.Dispatch(nameof(OnVrMenuStateChanged), () => OnVrMenuStateChanged(sender, args))) { return; }
-        if (IsDisposed || Disposing || _vrMenu is null) { return; }
+        if (IsDisposed || Disposing) { return; }
         ConfigurePhoneAutomation();
         if (_vrMenu.OpenRequested && _vrMenu.RuntimeReady) { _mediaSession.RequestAutomaticStart(); }
         UpdatePhoneOverlayButton();
@@ -865,9 +707,8 @@ internal sealed partial class MainForm : ExitConfirmationForm
     private void ConfigurePhoneAutomation()
     {
         AppSettings settings = _settings.Snapshot.Value;
-        _vrMenu?.ConfigureAutoOpen(settings.AutoOpenPhoneOverlay);
-        _phoneControl.ConfigurePhysicalScreen(settings.AutoTurnOffPhoneScreen);
-        _mediaSession.ConfigureAutoStart((_vrMenu?.OpenRequested ?? settings.AutoOpenPhoneOverlay) && _settingsApplication.AutomaticVideoAllowed, BuildVideoOptions(settings));
+        _vrMenu.ConfigureAutoOpen(!_displaySelection.DesktopOverride && settings.AutoOpenPhoneOverlay);
+        _mediaSession.ConfigureAutoStart(!_displaySelection.DesktopOverride && _vrMenu.OpenRequested && _settingsApplication.AutomaticVideoAllowed, BuildVideoOptions(settings));
     }
 
     private async void OnAutomationSettingChanged(object? sender, EventArgs eventArgs)
@@ -886,34 +727,15 @@ internal sealed partial class MainForm : ExitConfirmationForm
         {
             try
             {
-                if (_startupService is not null)
-                {
-                    await _settings.SaveNonMotionAsync(candidate, cancellationToken);
-                    if (candidate.LaunchWithSteamVr != previous.LaunchWithSteamVr)
-                    { await _startupService.RefreshAsync(cancellationToken); }
-                    SteamVrStartupStatus startup = _startupService.Snapshot;
-                    _operationStatus.Text = SteamVrStartupPresentation.Read(startup).Text;
-                    _operationStatus.ForeColor = startup.Pending || !startup.PreferenceKnown ? UiPalette.Warning : UiPalette.Success;
-                    return;
-                }
-                if (candidate.LaunchWithSteamVr != previous.LaunchWithSteamVr)
-                {
-                    OpenVrBindingResult result = await Task.Run(
-                        () => _phoneOverlay.ConfigureSteamVrAutoLaunch(candidate.LaunchWithSteamVr), cancellationToken);
-                    if (!result.Succeeded) { throw new SettingsApplyException(result.ReasonCode, result.Message); }
-                }
                 await _settings.SaveNonMotionAsync(candidate, cancellationToken);
-                _operationStatus.Text = string.Empty;
-                _operationStatus.ForeColor = UiPalette.Success;
+                if (candidate.LaunchWithSteamVr != previous.LaunchWithSteamVr)
+                { await _startupService.RefreshAsync(cancellationToken); }
+                SteamVrStartupStatus startup = _startupService.Snapshot;
+                _operationStatus.Text = SteamVrStartupPresentation.Read(startup).Text;
+                _operationStatus.ForeColor = startup.Pending || !startup.PreferenceKnown ? UiPalette.Warning : UiPalette.Success;
             }
             catch
             {
-                OpenVrBindingResult? startupRollback = null;
-                if (_startupService is null && candidate.LaunchWithSteamVr != previous.LaunchWithSteamVr)
-                {
-                    startupRollback = await Task.Run(
-                        () => _phoneOverlay.ConfigureSteamVrAutoLaunch(previous.LaunchWithSteamVr), CancellationToken.None);
-                }
                 _pendingSettings = _pendingSettings with
                 {
                     AutoOpenPhoneOverlay = previous.AutoOpenPhoneOverlay,
@@ -925,11 +747,6 @@ internal sealed partial class MainForm : ExitConfirmationForm
                 RefreshSettingsControls();
                 _settingsView.Status.Text = "设置未能保存，请稍后重试";
                 _settingsView.Status.ForeColor = UiPalette.Danger;
-                if (startupRollback is { Succeeded: false })
-                {
-                    throw new SettingsApplyException(startupRollback.ReasonCode,
-                        "设置未保存，SteamVR 自动启动状态也未能恢复；请重新设置此开关。" + startupRollback.Message);
-                }
                 throw;
             }
         }, immediateControlsOnly: true, resultTarget: _settingsView.Status).ConfigureAwait(true);
@@ -1028,11 +845,6 @@ internal sealed partial class MainForm : ExitConfirmationForm
         }
     }
 
-    private async Task StopPhoneOverlayAsync(CancellationToken cancellationToken)
-    {
-        await _mediaSession.StopAsync(cancellationToken);
-    }
-
     private async Task StartPhoneOverlayAsync(
         string? deviceKey,
         CancellationToken cancellationToken)
@@ -1043,8 +855,8 @@ internal sealed partial class MainForm : ExitConfirmationForm
             throw new PhoneOverlayServiceException(PhoneReasonCodes.MediaStartNotReady,
                 "请等待 ADB、已授权手机和 SteamVR 全部就绪后再打开浮窗");
         }
-        if (_phoneOverlay.HasSavedBindingChanged() && (_bindingSynchronization is null ||
-            !await _bindingSynchronization.SynchronizeNowAsync(cancellationToken).ConfigureAwait(true)))
+        if (_phoneOverlay.HasSavedBindingChanged() &&
+            !await _bindingSynchronization.SynchronizeNowAsync(cancellationToken).ConfigureAwait(true))
         {
             await ReloadLocalBindingAsync();
         }
@@ -1057,8 +869,7 @@ internal sealed partial class MainForm : ExitConfirmationForm
     }
 
     private ValueTask ReloadLocalBindingAsync()
-        => _bindingSynchronization is null ? ReloadLocalBindingCoreAsync() :
-            _bindingSynchronization.PrepareClosedSessionAsync(ReloadLocalBindingCoreAsync, _formLifetime.Token);
+        => _bindingSynchronization.PrepareClosedSessionAsync(ReloadLocalBindingCoreAsync, _formLifetime.Token);
 
     private ValueTask ReloadLocalBindingCoreAsync()
     {
@@ -1090,14 +901,19 @@ internal sealed partial class MainForm : ExitConfirmationForm
 
         if (_notifications.Dispatch(nameof(OnPhoneAudioStateChanged), () => OnPhoneAudioStateChanged(sender, eventArgs))) { return; }
 
-        SetControlText(_audioStatus, AudioStateName(eventArgs.Snapshot.State));
+        RenderAudioStatus(_desktopWindow?.Audio ?? eventArgs.Snapshot);
+    }
+
+    private void RenderAudioStatus(PhoneAudioSnapshot audio)
+    {
+        SetControlText(_audioStatus, audio.ReasonCode == "AUDIO_PHONE_PLAYBACK" ? "手机播放" : AudioStateName(audio.State));
         SetControlForeColor(
             _audioStatus,
-            eventArgs.Snapshot.State == PhoneAudioState.Playing
+            audio.State == PhoneAudioState.Playing
                 ? UiPalette.Success
-                : eventArgs.Snapshot.State == PhoneAudioState.Faulted
+                : audio.State == PhoneAudioState.Faulted
                     ? UiPalette.Danger
-                : eventArgs.Snapshot.State == PhoneAudioState.Degraded
+                : audio.State == PhoneAudioState.Degraded
                     ? UiPalette.Warning
                     : UiPalette.TextSecondary);
     }
@@ -1119,7 +935,8 @@ internal sealed partial class MainForm : ExitConfirmationForm
             _operationStatus.ForeColor = UiPalette.Danger;
         }
 
-        bool permissionRefused = eventArgs.Snapshot is { State: PhoneControlState.Ready, ServerOutput.InputPermissionRefusalObserved: true };
+        bool permissionRefused = eventArgs.Snapshot.InputPermissionDenied;
+        if (_desktopWindow != null) { UpdateDesktopDashboard(); return; }
         _controlStatus.Cursor = permissionRefused ? Cursors.Hand : Cursors.Default;
         if (!permissionRefused) { Controls.OfType<MainShellView>().FirstOrDefault()?.HideContextHelp(_controlStatus); }
         SetControlText(_controlStatus, permissionRefused ? "权限受限 ?" : ControlStateName(eventArgs.Snapshot.State));
@@ -1130,6 +947,14 @@ internal sealed partial class MainForm : ExitConfirmationForm
                 : eventArgs.Snapshot.State == PhoneControlState.Faulted
                     ? UiPalette.Danger
                     : UiPalette.TextSecondary);
+    }
+
+    private bool ShowPlaybackWarning(PhoneMediaSessionSnapshot media)
+    {
+        if (media.ReasonCode is not (PhoneReasonCodes.MediaResumeAudioUnavailable or PhoneReasonCodes.MediaDeferredResumeFailed)) { return false; }
+        SetControlText(_operationStatus, media.Message);
+        SetControlForeColor(_operationStatus, UiPalette.Warning);
+        return true;
     }
 
     private void OnPhoneMediaSessionStateChanged(
@@ -1143,15 +968,7 @@ internal sealed partial class MainForm : ExitConfirmationForm
 
         if (_notifications.Dispatch(nameof(OnPhoneMediaSessionStateChanged), () => OnPhoneMediaSessionStateChanged(sender, eventArgs))) { return; }
 
-        bool minimize = _vrMenu is null && _windowPolicy.Observe(
-            eventArgs.Snapshot.State == PhoneMediaSessionState.Running,
-            eventArgs.Snapshot.State is PhoneMediaSessionState.Stopped or PhoneMediaSessionState.Faulted or PhoneMediaSessionState.WaitingForDevice,
-            _settings.Snapshot.Value.MinimizeAfterOverlayOpened);
-        if (minimize && _phoneOverlay.Snapshot is { State: PhoneOverlayState.Running, SubmittedFrames: > 0 } &&
-            _phoneControl.Snapshot.State == PhoneControlState.Ready && !_closeConfirmation.Visible)
-        {
-            MinimizeToTray();
-        }
+        if (ShowPlaybackWarning(eventArgs.Snapshot)) { return; }
 
         if (eventArgs.Snapshot.State is PhoneMediaSessionState.Starting or PhoneMediaSessionState.WaitingForDevice or
             PhoneMediaSessionState.PausingForScreenRestart or
@@ -1240,7 +1057,6 @@ internal sealed partial class MainForm : ExitConfirmationForm
         if (_notifications.Dispatch(nameof(OnPhoneOverlayStateChanged), () => OnPhoneOverlayStateChanged(sender, eventArgs))) { return; }
 
         UpdatePhoneOverlayButton();
-        UpdateVideoProbeButton();
         UpdateSteamVrBindingNotice(eventArgs.Snapshot);
         UpdateOverlayDashboard(eventArgs.Snapshot);
         if (eventArgs.Snapshot.Width > 0 && eventArgs.Snapshot.Height > 0 &&
@@ -1253,7 +1069,8 @@ internal sealed partial class MainForm : ExitConfirmationForm
         }
 
         UpdateQualityStatus();
-        if (!_bindingGuideView.IsRestoringDefaults && eventArgs.Snapshot.State is PhoneOverlayState.Running or PhoneOverlayState.Faulted)
+        if (eventArgs.Snapshot.State is PhoneOverlayState.Running or PhoneOverlayState.Faulted &&
+            !(eventArgs.Snapshot.State == PhoneOverlayState.Running && ShowPlaybackWarning(_mediaSession.Snapshot)))
         {
             SetControlText(_operationStatus, FormatPhoneOverlayStatus(eventArgs.Snapshot));
             SetControlForeColor(
@@ -1263,6 +1080,8 @@ internal sealed partial class MainForm : ExitConfirmationForm
                     : UiPalette.Danger);
         }
 
+        // Android VR control is owned by the media session, including retry and teardown.
+        if (_phone.Snapshot.SelectedDevice?.IsHarmony != true) { return; }
         if (eventArgs.Snapshot.State == PhoneOverlayState.Running)
         {
             if ((_phoneControl.Snapshot.State is PhoneControlState.Stopped or PhoneControlState.Faulted) &&
@@ -1305,38 +1124,11 @@ internal sealed partial class MainForm : ExitConfirmationForm
         }
     }
 
-    private async Task RunVideoProbeAsync(CancellationToken cancellationToken)
-    {
-        string? deviceKey = _phone.Snapshot.SelectedDevice?.DeviceKey;
-        PhoneVideoDecodeProbeResult result = await _videoProbe.ProbeAsync(
-            deviceKey,
-            BuildVideoOptions(_settings.Snapshot.Value),
-            cancellationToken);
-        _operationStatus.Text =
-            $"视频与显卡链路正常：{AndroidDisplayNames.Codec(result.Codec)} → {result.PixelFormat} → D3D11 RGBA，" +
-            $"{result.Width}×{result.Height}，步幅 {result.Stride}，" +
-            $"{result.EncodedPacketCount} 个编码包 / {Math.Max(1, result.EncodedPayloadBytes / 1024)} KiB，" +
-            $"解码帧 {Math.Max(1, result.DecodedFrameBytes / 1024)} KiB，纹理槽 {result.TextureSlot}";
-        _operationStatus.ForeColor = UiPalette.Success;
-    }
-
     private AndroidVideoOptions BuildVideoOptions(AppSettings settings) =>
         PhoneVideoOptionsFactory.Create(settings, _phone.Snapshot.SelectedDevice, _phoneOverlay.Snapshot);
 
-    private (int Width, int Height) GetNativeDisplayDimensions()
-    {
-        AndroidDeviceDetails? device = _phone.Snapshot.SelectedDevice;
-        int width = device?.NativeDisplayWidth ?? 0;
-        int height = device?.NativeDisplayHeight ?? 0;
-        PhoneOverlaySnapshot overlay = _phoneOverlay.Snapshot;
-        if (width > 0 && height > 0 && overlay.Width > 0 && overlay.Height > 0 &&
-            (width > height) != (overlay.Width > overlay.Height))
-        {
-            (width, height) = (height, width);
-        }
-
-        return (width, height);
-    }
+    private (int Width, int Height) GetNativeDisplayDimensions() =>
+        PhoneVideoOptionsFactory.GetNativeDisplayDimensions(_phone.Snapshot.SelectedDevice, _phoneOverlay.Snapshot);
 
     private void OnSettingsChanged(object? sender, AppSettingsChangedEventArgs eventArgs)
     {
@@ -1349,16 +1141,15 @@ internal sealed partial class MainForm : ExitConfirmationForm
 
         AppSettings persisted = eventArgs.Snapshot.Value;
         AppSettings previous = _lastPersistedSettings;
-        bool motionOnly = MotionPreferences.From(_lastPersistedSettings).Apply(persisted) == _lastPersistedSettings;
+        MotionPreferences motion = MotionPreferences.From(persisted);
         _lastPersistedSettings = persisted;
-        if (motionOnly)
+        if (!_motionWriter.HasPending && motion != _motionRuntime) { ApplyMotionRuntime(motion); }
+        if (motion.Apply(previous) == persisted)
         {
-            if (!_motionWriter.HasPending) { ApplyMotionRuntime(MotionPreferences.From(persisted)); }
-            _pendingSettings = MotionPreferences.From(persisted).Apply(_pendingSettings);
+            _pendingSettings = motion.Apply(_pendingSettings);
             RefreshMotionSettings();
             return;
         }
-        if (!_motionWriter.HasPending) { ApplyMotionRuntime(MotionPreferences.From(persisted)); }
         _pendingSettings = _settingsDirty ? SettingsDraftMerge.Merge(_pendingSettings, previous, persisted) : persisted;
         _settingsDirty = HasPendingApplyChanges(_pendingSettings, persisted);
         _phoneOverlay.ConfigureLockScreenFeatures(
@@ -1385,11 +1176,12 @@ internal sealed partial class MainForm : ExitConfirmationForm
             {
                 toggle.Text = toggle.Checked ? "开启" : "关闭";
             }
-            _ = _controllerHandSelector.SelectValue(settings.ControllerHand);
             _ = _bitrateSelector.SelectValue(settings.VideoBitrateMbps);
             _ = _frameRateSelector.SelectValue(settings.VideoMaximumFramesPerSecond);
+            _ = _videoView.ShellSelector.SelectValue(settings.ClassicPhoneShell);
+            _ = _videoView.Backend.SelectValue(settings.UseDx12 ? 1 : 0);
+            RefreshAudioChoices();
             _uploadModeSelector.SelectedIndex = settings.VideoUploadMode switch { "staging" => 1, "direct" => 2, _ => 0 };
-            _ = _updateChannelSelector.SelectValue(settings.UpdateChannel);
             _keepAwakeWhileGrabbedToggle.Checked = settings.KeepAwakeWhileGrabbed;
             _keepAwakeWhileGrabbedToggle.Text = settings.KeepAwakeWhileGrabbed
                 ? "开启"
@@ -1419,37 +1211,10 @@ internal sealed partial class MainForm : ExitConfirmationForm
         _updatingSettingsControls = true;
         try
         {
-            int requestedPercent = _pendingSettings.VideoResolutionPercent;
             (int width, int height) = GetNativeDisplayDimensions();
-            if (width < 1 || height < 1)
-            {
-                VideoResolutionProfile unavailable = new(requestedPercent, 1, 1, 0, false);
-                _resolutionSelector.SetNodes(
-                [
-                    new(unavailable, "等待手机"),
-                ],
-                unavailable);
-                _resolutionSelector.Enabled = false;
-                return;
-            }
-
-            IReadOnlyList<VideoResolutionProfile> profiles =
-                VideoResolutionProfiles.Create(width, height);
-            VideoResolutionProfile selected = VideoResolutionProfiles.Resolve(
-                width,
-                height,
-                requestedPercent);
-            _resolutionSelector.SetNodes(
-                profiles
-                    .OrderBy(profile => profile.Percent)
-                    .Select(profile => new FixedChoiceNode<VideoResolutionProfile>(
-                        profile,
-                        FormatResolutionChoice(profile))),
-                profiles.First(profile => profile.Percent == selected.Percent));
-            _resolutionSelector.Enabled = SettingsControlPolicy.CanUseResolutionSelector(
-                _operationInProgress,
-                width,
-                height);
+            bool android = AndroidControlsAvailable;
+            _videoView.SetResolutionChoices(android, width, height, _pendingSettings.VideoResolutionPercent);
+            _resolutionSelector.Enabled = android && SettingsControlPolicy.CanUseResolutionSelector(_operationInProgress, width, height);
         }
         finally
         {
@@ -1459,7 +1224,18 @@ internal sealed partial class MainForm : ExitConfirmationForm
 
     private void UpdateQualityStatus()
     {
-        SetControlText(_qualityStatus, _settingsDirty ? "有未应用的更改，请点击应用" : string.Empty);
+        PhoneOverlaySnapshot overlay = _phoneOverlay.Snapshot;
+        AppSettings saved = _settings.Snapshot.Value;
+        bool restart = _pendingSettings.VideoResolutionPercent != saved.VideoResolutionPercent ||
+            _pendingSettings.VideoBitrateMbps != saved.VideoBitrateMbps ||
+            _pendingSettings.VideoMaximumFramesPerSecond != saved.VideoMaximumFramesPerSecond ||
+            _pendingSettings.ClassicPhoneShell != saved.ClassicPhoneShell ||
+            _pendingSettings.VideoUploadMode != saved.VideoUploadMode || _pendingSettings.UseDx12 != saved.UseDx12;
+        SetControlText(_applySettingsButton, restart && overlay.State is PhoneOverlayState.Running or PhoneOverlayState.Starting
+            ? "应用并重启画面" : "应用");
+        SetControlText(_qualityStatus, _settingsDirty ? "有未应用的更改" :
+            overlay is { State: PhoneOverlayState.Running, SubmissionBackend: { } backend }
+                ? overlay.BackendFallbackReason is null ? $"当前视频输出：{backend}" : "DX12 不可用，当前使用 DX11" : string.Empty);
     }
 
     private void UpdateSettingsActionButtons()
@@ -1477,6 +1253,8 @@ internal sealed partial class MainForm : ExitConfirmationForm
         pending.VideoResolutionPercent != persisted.VideoResolutionPercent ||
         pending.VideoBitrateMbps != persisted.VideoBitrateMbps ||
         pending.VideoMaximumFramesPerSecond != persisted.VideoMaximumFramesPerSecond ||
+        pending.ClassicPhoneShell != persisted.ClassicPhoneShell ||
+        pending.UseDx12 != persisted.UseDx12 ||
         pending.VideoUploadMode != persisted.VideoUploadMode ||
         pending.UpdateChannel != persisted.UpdateChannel;
 
@@ -1535,58 +1313,14 @@ internal sealed partial class MainForm : ExitConfirmationForm
                 _operationStatus.ForeColor = UiPalette.Success;
             }
         }
-        catch (OperationCanceledException) when (_formLifetime.IsCancellationRequested)
-        {
-            if (IsDisposed || Disposing)
-            {
-                return;
-            }
-
-            _operationStatus.Text = "操作已取消";
-        }
         catch (OperationCanceledException)
         {
+            if (_formLifetime.IsCancellationRequested && (IsDisposed || Disposing)) { return; }
             _operationStatus.Text = "操作已取消";
         }
-        catch (AndroidConnectionException exception)
+        catch (Exception exception)
         {
-            _operationStatus.Text = UserFacingErrorMessages.FromReason(exception.ReasonCode, exception.Message);
-            _operationStatus.ForeColor = UiPalette.Danger;
-        }
-        catch (PhoneVideoProbeException exception)
-        {
-            _operationStatus.Text = UserFacingErrorMessages.FromReason(exception.ReasonCode, exception.Message);
-            _operationStatus.ForeColor = UiPalette.Danger;
-        }
-        catch (PhoneOverlayServiceException exception)
-        {
-            _operationStatus.Text = UserFacingErrorMessages.FromReason(exception.ReasonCode, exception.Message);
-            _operationStatus.ForeColor = UiPalette.Danger;
-        }
-        catch (PhoneControlServiceException exception)
-        {
-            _operationStatus.Text = UserFacingErrorMessages.FromReason(exception.ReasonCode, exception.Message);
-            _operationStatus.ForeColor = UiPalette.Danger;
-        }
-        catch (SettingsApplyException exception)
-        {
-            _operationStatus.Text = UserFacingErrorMessages.FromReason(exception.ReasonCode, exception.Message);
-            _operationStatus.ForeColor = UiPalette.Danger;
-        }
-        catch (VideoTrialException exception)
-        {
-            _operationStatus.Text = UserFacingErrorMessages.FromReason(exception.ReasonCode, exception.Message);
-            _operationStatus.ForeColor = UiPalette.Danger;
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            _operationStatus.Text = UserFacingErrorMessages.FromException(exception);
-            _operationStatus.ForeColor = UiPalette.Danger;
-        }
-        catch (Exception)
-        {
-            _operationStatus.Text = "操作未完成，请稍后重试";
+            _operationStatus.Text = UserFacingErrorMessages.FromMainFormOperation(exception);
             _operationStatus.ForeColor = UiPalette.Danger;
         }
         finally
@@ -1608,7 +1342,6 @@ internal sealed partial class MainForm : ExitConfirmationForm
                 }
 
                 UpdateQualityStatus();
-                UpdateSettingsActionButtons();
             }
         }
     }
@@ -1617,55 +1350,55 @@ internal sealed partial class MainForm : ExitConfirmationForm
     {
         _operationInProgress = !enabled;
         _bindingGuideView.RestoreBindingsButton.Enabled = enabled;
+        _settingsView.RestoreHardwareBindingsButton.Enabled = enabled;
+        _bindingGuideView.SaveKeysButton.Enabled = enabled;
+        _bindingGuideView.KeyEditor.Enabled = enabled;
         _bindingGuideView.RefreshButton.Enabled = enabled;
         _bindingGuideView.ControllerSelector.Enabled = enabled;
         _wirelessView.SetManagementBusy(!enabled);
         _refreshButton.Enabled = enabled && (_wirelessOperation is null || _qrWaiting);
-        UpdateVideoProbeButton();
         UpdatePhoneOverlayButton();
         _steamVrBindingNotice.Enabled = enabled;
-        _keepAwakeWhileGrabbedToggle.Enabled = enabled;
-        _vrUnlockKeypadToggle.Enabled = enabled;
-        _motionView.Strength.Enabled = enabled;
-        _motionView.Gravity.Enabled = enabled;
-        _motionView.Friction.Enabled = enabled;
-        _motionView.ResetMode.Enabled = enabled;
-        _settingsView.ButtonResetDisabledToggle.Enabled = enabled;
-        _settingsView.AutoOpenToggle.Enabled = enabled;
-        _settingsView.ScreenOffToggle.Enabled = enabled;
-        _settingsView.MinimizeToggle.Enabled = enabled;
-        _settingsView.PicoToggle.Enabled = enabled;
-        _settingsView.SteamVrToggle.Enabled = enabled;
-        _controllerHandSelector.Enabled = enabled;
-        _playspaceDragToggle.Enabled = enabled;
         (int width, int height) = GetNativeDisplayDimensions();
-        _resolutionSelector.Enabled = SettingsControlPolicy.CanUseResolutionSelector(
+        _resolutionSelector.Enabled = AndroidControlsAvailable && SettingsControlPolicy.CanUseResolutionSelector(
             _operationInProgress,
             width,
             height);
-        _bitrateSelector.Enabled = enabled;
-        _frameRateSelector.Enabled = enabled;
+        _bitrateSelector.Enabled = enabled && AndroidControlsAvailable;
+        _frameRateSelector.Enabled = enabled && AndroidControlsAvailable;
+        _videoView.Backend.Enabled = enabled;
+        _videoView.ShellSelector.Enabled = enabled;
         _uploadModeSelector.Enabled = enabled;
-        _updateChannelSelector.Enabled = false;
         UpdateDiagnosticUploadButton();
-        UpdateSettingsActionButtons();
+        UpdateImmediateSettingControls();
     }
+
+    private bool CanUseImmediateSettings => SettingsControlPolicy.CanUseImmediateSettings(_operationInProgress, _immediateSettingsInProgress);
+
+    private bool AndroidControlsAvailable => !_phone.Preferences.Enabled;
 
     private void SetImmediateSettingControls(bool enabled)
     {
         _immediateSettingsInProgress = !enabled;
+        UpdateImmediateSettingControls();
+    }
+
+    private void UpdateImmediateSettingControls()
+    {
+        bool enabled = CanUseImmediateSettings;
+        RefreshAudioChoices();
         _motionView.Strength.Enabled = enabled;
         _motionView.Gravity.Enabled = enabled;
         _motionView.Friction.Enabled = enabled;
         _motionView.ResetMode.Enabled = enabled;
         _settingsView.ButtonResetDisabledToggle.Enabled = enabled;
         _settingsView.AutoOpenToggle.Enabled = enabled;
-        _settingsView.ScreenOffToggle.Enabled = enabled;
+        _settingsView.ScreenOffToggle.Enabled = enabled && AndroidControlsAvailable;
         _settingsView.MinimizeToggle.Enabled = enabled;
         _settingsView.PicoToggle.Enabled = enabled;
         _settingsView.SteamVrToggle.Enabled = enabled;
-        _keepAwakeWhileGrabbedToggle.Enabled = enabled;
-        _vrUnlockKeypadToggle.Enabled = enabled;
+        _keepAwakeWhileGrabbedToggle.Enabled = enabled && AndroidControlsAvailable;
+        _vrUnlockKeypadToggle.Enabled = enabled && AndroidControlsAvailable;
         UpdateSettingsActionButtons();
     }
 
@@ -1690,8 +1423,7 @@ internal sealed partial class MainForm : ExitConfirmationForm
     private void OnFormClosed(object? sender, FormClosedEventArgs eventArgs)
     {
         _formLifetime.Cancel();
-        if (_bindingSynchronization is not null) { _bindingSynchronization.Changed -= OnBindingSynchronizationChanged; }
-        _runtime.StateChanged -= OnRuntimeStateChanged;
+        _bindingSynchronization.Changed -= OnBindingSynchronizationChanged;
         _phone.StateChanged -= OnPhoneStateChanged;
         _phoneOverlay.StateChanged -= OnPhoneOverlayStateChanged;
         _phoneAudio.StateChanged -= OnPhoneAudioStateChanged;
@@ -1701,9 +1433,9 @@ internal sealed partial class MainForm : ExitConfirmationForm
         _motionView.ParametersChanged -= OnMotionParametersChanged;
         _motionWriter.Saved -= OnMotionSaved;
         _playspaceDrag.StateChanged -= OnPlayspaceDragStateChanged;
-        if (_vrMenu is not null) { _vrMenu.StateChanged -= OnVrMenuStateChanged; }
+        _vrMenu.StateChanged -= OnVrMenuStateChanged;
         _settings.Changed -= OnSettingsChanged;
-        if (_startupService is not null) { _startupService.StateChanged -= OnSteamVrStartupStateChanged; }
+        _startupService.StateChanged -= OnSteamVrStartupStateChanged;
         _settingsApplication.VideoRecoveryChanged -= OnVideoRecoveryChanged;
         Shown -= OnVideoRecoveryChanged;
         _deviceList.MouseClick -= OnDeviceSelected;
@@ -1711,27 +1443,28 @@ internal sealed partial class MainForm : ExitConfirmationForm
         _historyDeviceList.MouseClick -= OnDeviceSelected;
         _historyDeviceList.KeyDown -= OnDeviceListKeyDown;
         _refreshButton.Click -= OnRefreshClicked;
-        _videoProbeButton.Click -= OnVideoProbeClicked;
         _phoneOverlayButton.Click -= OnPhoneOverlayClicked;
         _steamVrBindingsButton.Click -= OnSteamVrBindingsClicked;
+        _settingsView.RestoreHardwareBindingsButton.Click -= OnRestoreHardwareBindingsClicked;
         _checkUpdateButton.Click -= OnCheckUpdateClicked;
         _prepareDiagnosticsButton.Click -= OnPrepareDiagnosticsClicked;
         _aboutPage.OpenDiagnosticLogsButton.Click -= OnOpenDiagnosticLogsClicked;
         _uploadDiagnosticsButton.Click -= OnUploadDiagnosticsClicked;
         _cancelDiagnosticReportButton.Click -= OnCancelDiagnosticReportClicked;
         _diagnosticIssueTypeComboBox.SelectedValueChanged -= OnDiagnosticIssueTypeChanged;
-        _diagnosticDescriptionTextBox.TextChanged -= OnDiagnosticIssueTypeChanged;
         _keepAwakeWhileGrabbedToggle.CheckedChanged -= OnImmediateLockScreenSettingChanged;
         _vrUnlockKeypadToggle.CheckedChanged -= OnImmediateLockScreenSettingChanged;
         _steamVrBindingNotice.ReloadRequested -= OnReloadLocalBindingRequested;
-        _controllerHandSelector.SelectedValueChanged -= OnControllerHandChanged;
         _playspaceDragToggle.CheckedChanged -= OnPlayspaceDragChanged;
         _settingsView.ButtonResetDisabledToggle.CheckedChanged -= OnMotionParametersChanged;
-        _resolutionSelector.SelectedValueChanged -= OnSettingChoiceChanged;
-        _bitrateSelector.SelectedValueChanged -= OnSettingChoiceChanged;
-        _frameRateSelector.SelectedValueChanged -= OnSettingChoiceChanged;
+        _resolutionSelector.SelectionCommitted -= OnSettingChoiceChanged;
+        _bitrateSelector.SelectionCommitted -= OnSettingChoiceChanged;
+        _frameRateSelector.SelectionCommitted -= OnSettingChoiceChanged;
+        _videoView.Backend.SelectedValueChanged -= OnSettingChoiceChanged;
+        _videoView.ShellSelector.SelectedValueChanged -= OnSettingChoiceChanged;
+        if (_audioRouting is not null) { _audioRouting.Changed -= OnAudioChoicesChanged; }
+        _videoView.Audio.SelectionCommitted -= OnAudioChoice;
         _uploadModeSelector.SelectedValueChanged -= OnSettingChoiceChanged;
-        _updateChannelSelector.SelectedValueChanged -= OnSettingChoiceChanged;
         _applySettingsButton.Click -= OnApplySettingsClicked;
         _discardSettingsButton.Click -= OnDiscardSettingsClicked;
         foreach (Control dragSurface in _windowDragSurfaces)
@@ -1760,75 +1493,21 @@ internal sealed partial class MainForm : ExitConfirmationForm
 
     private void UpdatePhoneOverlayButton()
     {
-        if (_vrMenu is not null)
-        {
-            bool opened = _vrMenu.OpenRequested;
-            PhoneOverlayButtonPolicy.ApplyVrMenu(_phoneOverlayButton, opened, _vrMenu.RuntimeReady, _operationInProgress);
-            _steamVrBindingsButton.Enabled = !_operationInProgress;
-            _playspaceDragToggle.Enabled = !_operationInProgress;
-            _deviceList.Enabled = CanSelectPhoneDevice && _deviceList.Items.Count > 0;
-            _historyDeviceList.Enabled = CanSelectPhoneDevice && _historyDeviceList.Items.Count > 0;
-            return;
-        }
-        _deviceList.Enabled = CanSelectPhoneDevice && _deviceList.Items.Count > 0;
-        _historyDeviceList.Enabled = CanSelectPhoneDevice && _historyDeviceList.Items.Count > 0;
-        PhoneOverlayState state = _phoneOverlay.Snapshot.State;
-        PhoneOverlayButtonProgress progress = _phoneOverlayButtonProgress !=
-            PhoneOverlayButtonProgress.None
-                ? _phoneOverlayButtonProgress
-                : state switch
-                {
-                    PhoneOverlayState.Starting => PhoneOverlayButtonProgress.Opening,
-                    PhoneOverlayState.Stopping => PhoneOverlayButtonProgress.Closing,
-                    _ => PhoneOverlayButtonProgress.None,
-                };
-        bool canStop = state is PhoneOverlayState.Starting or PhoneOverlayState.Running;
+        AndroidConnectionSnapshot phone = _phone.Snapshot;
+        bool desktopReady = phone.IsReady && _createDesktopSession != null;
+        bool vrReady = _vrMenu.RuntimeReady;
+        PhoneOverlayButtonPolicy.ApplyDesktop(_desktopButton, desktopReady, vrReady, _operationInProgress || _wirelessView.PlatformChanging);
         _steamVrBindingsButton.Enabled = !_operationInProgress;
         _playspaceDragToggle.Enabled = !_operationInProgress;
-        if (progress != PhoneOverlayButtonProgress.None)
-        {
-            SetControlText(
-                _phoneOverlayButton,
-                progress == PhoneOverlayButtonProgress.Opening
-                    ? "正在打开"
-                    : "正在关闭");
-            _phoneOverlayButton.Icon = UiIcons.LoadingDots;
-            _phoneOverlayButton.Tone = UiButtonTone.Neutral;
-            _phoneOverlayButton.Enabled = false;
-            return;
-        }
-
-        SetControlText(
-            _phoneOverlayButton,
-            canStop ? "关闭手机浮窗" : "开启手机浮窗");
-        _phoneOverlayButton.Icon = canStop ? UiIcons.Pause : UiIcons.Play;
-        bool ready = _mediaSession.CanStart(_phone.Snapshot.SelectedDevice?.DeviceKey);
-        PhoneOverlayButtonPolicy.Apply(_phoneOverlayButton, canStop, ready, _operationInProgress,
-            wirelessBusy: _wirelessOperation is not null && !_qrWaiting);
-    }
-
-    private void UpdateVideoProbeButton()
-    {
-        PhoneOverlayState overlayState = _phoneOverlay.Snapshot.State;
-        bool overlayInactive = overlayState is PhoneOverlayState.Stopped or PhoneOverlayState.Faulted;
-        _videoProbeButton.Enabled = !_operationInProgress &&
-            overlayInactive &&
-            _phone.Snapshot.State == AndroidConnectionState.Ready;
+        bool canSelect = CanSelectPhoneDevice;
+        _deviceList.Enabled = canSelect && _deviceList.Items.Count > 0;
+        _historyDeviceList.Enabled = canSelect && _historyDeviceList.Items.Count > 0;
+        PhoneOverlayButtonPolicy.ApplyVrMenu(_phoneOverlayButton, _vrMenu.OpenRequested, vrReady, _operationInProgress, phone.IsReady);
     }
 
     private void UpdateDashboardSnapshots()
     {
-        PhoneAudioSnapshot audio = _phoneAudio.Snapshot;
-        SetControlText(_audioStatus, AudioStateName(audio.State));
-        SetControlForeColor(
-            _audioStatus,
-            audio.State == PhoneAudioState.Playing
-                ? UiPalette.Success
-                : audio.State == PhoneAudioState.Faulted
-                    ? UiPalette.Danger
-                : audio.State == PhoneAudioState.Degraded
-                    ? UiPalette.Warning
-                    : UiPalette.TextSecondary);
+        RenderAudioStatus(_desktopWindow?.Audio ?? _phoneAudio.Snapshot);
 
         PhoneControlSnapshot control = _phoneControl.Snapshot;
         SetControlText(_controlStatus, ControlStateName(control.State));
@@ -1871,8 +1550,24 @@ internal sealed partial class MainForm : ExitConfirmationForm
             $"Z {snapshot.OffsetZ:0.00} m");
     }
 
+    internal static string FrameRateText(double rate, long lastFrameAt)
+    {
+        long age = Environment.TickCount64 - lastFrameAt;
+        if (lastFrameAt > 0 && age >= 3000)
+        { return age >= 60000 ? $"{age / 60000} 分前" : $"{age / 1000} 秒前"; }
+        return rate > 0 ? $"{rate:F1} FPS" : "--";
+    }
+
     private void UpdateOverlayDashboard(PhoneOverlaySnapshot snapshot)
     {
+        string steamVrState = SteamVrStatusPresentation.Text(snapshot, _playspaceDrag.Snapshot.State, _startupSteamVrWarning,
+            _startupService.Snapshot is { Attempts: 0, Pending: true });
+        SetControlText(_steamVrStatus, steamVrState);
+        SetControlForeColor(_steamVrStatus, steamVrState is "已就绪" or "已连接"
+            ? UiPalette.Success : steamVrState is "连接异常" or "连接超时" or "组件异常" or "登记异常" ? UiPalette.Danger : UiPalette.TextSecondary);
+
+        if (_desktopWindow is not null) { UpdateDesktopDashboard(); return; }
+        if (snapshot.State != PhoneOverlayState.Running) { _homePage.ClearTrends(); }
         string videoState = snapshot.State switch
         {
             PhoneOverlayState.Running => "已就绪",
@@ -1890,12 +1585,6 @@ internal sealed partial class MainForm : ExitConfirmationForm
                     ? UiPalette.Danger
                     : UiPalette.TextSecondary);
 
-        string steamVrState = SteamVrStatusPresentation.Text(snapshot, _playspaceDrag.Snapshot.State, _startupSteamVrWarning,
-            _startupService?.Snapshot is { Attempts: 0, Pending: true });
-        SetControlText(_steamVrStatus, steamVrState);
-        SetControlForeColor(_steamVrStatus, steamVrState is "已就绪" or "已连接"
-            ? UiPalette.Success : steamVrState is "连接异常" or "连接超时" or "组件异常" or "登记异常" ? UiPalette.Danger : UiPalette.TextSecondary);
-
         SetControlText(
             _metricResolution,
             snapshot.Width > 0 && snapshot.Height > 0
@@ -1908,27 +1597,13 @@ internal sealed partial class MainForm : ExitConfirmationForm
                 : "--");
         SetControlText(
             _metricFrameRate,
-            snapshot.FramesPerSecond > 0
-                ? $"{snapshot.FramesPerSecond:F1} FPS"
-                : "--");
+            FrameRateText(snapshot.FramesPerSecond, snapshot.LastSubmissionTick));
         SetControlText(
             _metricLatency,
             snapshot.HasLatencySamples
                 ? $"{snapshot.AverageLatencyMilliseconds:F0} ms"
                 : "--");
     }
-
-    private static string ConnectionStateName(AndroidConnectionState state) => state switch
-    {
-        AndroidConnectionState.Ready => "已连接",
-        AndroidConnectionState.Discovering => "扫描中",
-        AndroidConnectionState.Connecting or AndroidConnectionState.Reconnecting => "连接中",
-        AndroidConnectionState.AuthorizationRequired => "等待授权",
-        AndroidConnectionState.WaitingForDevice => "等待设备",
-        AndroidConnectionState.Offline => "设备离线",
-        AndroidConnectionState.Faulted => "连接异常",
-        _ => "未连接",
-    };
 
     private static string AudioStateName(PhoneAudioState state) => state switch
     {
@@ -1966,18 +1641,6 @@ internal sealed partial class MainForm : ExitConfirmationForm
             : snapshot.OverlayGrabbed ? "正在移动手机浮窗" : "画面已打开";
     }
 
-    private static string FormatAudioStatus(PhoneAudioSnapshot snapshot)
-    {
-        return snapshot.State == PhoneAudioState.Playing ? "手机声音已开启"
-            : UserFacingErrorMessages.FromReason(snapshot.ReasonCode, snapshot.Message);
-    }
-
-    private static string FormatResolutionChoice(VideoResolutionProfile profile) =>
-        profile.Percent == 100
-            ? $"原生 {profile.ExpectedWidth}×{profile.ExpectedHeight}"
-            : $"{(profile.IsApproximate ? "约" : string.Empty)}{profile.Percent}% " +
-              $"{profile.ExpectedWidth}×{profile.ExpectedHeight}";
-
     private void UpdateSteamVrBindingNotice(PhoneOverlaySnapshot snapshot)
     {
         if (_bindingRecoveryInProgress)
@@ -1992,22 +1655,9 @@ internal sealed partial class MainForm : ExitConfirmationForm
                 UserFacingErrorMessages.FromReason(warning.ReasonCode, warning.Message), warning.ReasonCode);
             return;
         }
-        _bindingGuideView.UpdateBindingNotice(
+        _bindingGuideView.BindingNotice.UpdateNotice(
             snapshot.BindingState,
             snapshot.ShowBindingNotice,
             UserFacingErrorMessages.FromReason(snapshot.BindingReasonCode, snapshot.BindingMessage));
     }
-
-    private static string CapabilityName(AndroidCapability capability) => capability.State switch
-    {
-        AndroidCapabilityState.Available => "可用",
-        AndroidCapabilityState.Unavailable => "不可用",
-        _ => "待探测",
-    };
-
-    private static OpenVrControllerHand MapControllerHand(ControllerHandPreference hand) =>
-        hand == ControllerHandPreference.Left
-            ? OpenVrControllerHand.Left
-            : OpenVrControllerHand.Right;
-
 }

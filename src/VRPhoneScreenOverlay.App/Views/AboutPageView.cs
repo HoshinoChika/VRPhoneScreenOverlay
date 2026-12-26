@@ -1,3 +1,5 @@
+using VRPhoneScreenOverlay.Settings;
+
 namespace VRPhoneScreenOverlay.App.Views;
 
 public partial class AboutPageView : UserControl
@@ -7,6 +9,8 @@ public partial class AboutPageView : UserControl
     public AboutPageView()
     {
         InitializeComponent();
+        updateChannelSelector.SetNodes([new(UpdateChannel.Beta, "测试")], UpdateChannel.Beta);
+        updateChannelSelector.Enabled = false;
         aboutScrollBar.Bind(aboutModules);
         OnAboutViewportSizeChanged(this, EventArgs.Empty);
         Load += (_, _) =>
@@ -93,7 +97,6 @@ public partial class AboutPageView : UserControl
         captureStatus.Text = CapturePresentation.Message(status);
     }
 
-    internal UpdateChannelSelectorControl UpdateChannelSelector => updateChannelSelector;
     internal ModernButton CheckUpdateButton => checkUpdateButton;
     internal ModernButton UploadDiagnosticsButton => uploadDiagnosticsButton;
     internal ModernButton OpenDiagnosticLogsButton => openDiagnosticLogsButton;

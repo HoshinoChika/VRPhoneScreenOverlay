@@ -33,6 +33,18 @@ public interface IOpenVrSceneOverlay : IDisposable
         bool unlockKeypadEnabled);
 
     public void Submit(GpuVideoFrame frame);
+    public void SubmitRecoveryFrame(GpuVideoFrame frame, Action visible)
+    {
+        Submit(frame);
+        if (IsVisible) { visible(); }
+    }
+    public bool TrySubmitVideo(GpuVideoFrame frame, Action? visible, bool useDx12 = false)
+    {
+        if (useDx12) { throw new OpenVrOverlayException("OPENVR_DX12_UNAVAILABLE", "当前浮窗未提供 DX12 输出"); }
+        if (visible is null) { Submit(frame); }
+        else { SubmitRecoveryFrame(frame, visible); }
+        return true;
+    }
     public void DisconnectVideo() => Hide();
     public void EnableStandaloneMenu() { }
     public void SetPhoneLocked(bool? locked);
@@ -63,8 +75,8 @@ internal sealed class OpenVrSceneOverlay : IOpenVrSceneOverlay
 {
     public ValueTask SwitchControllerHandAsync(OpenVrControllerHand hand, CancellationToken cancellationToken)
     {
-        OpenVrPhoneInteraction? interaction;
-        lock (_gate) { ObjectDisposedException.ThrowIf(_disposed, this); interaction = _interaction; }
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        OpenVrPhoneInteraction? interaction = Volatile.Read(ref _interaction);
         return interaction?.SwitchControllerHandAsync(hand, cancellationToken) ??
             ValueTask.FromException(new InvalidOperationException("Phone input unavailable."));
     }
@@ -77,15 +89,19 @@ internal sealed class OpenVrSceneOverlay : IOpenVrSceneOverlay
 
     public void SetPhoneLocked(bool? locked)
     {
-        lock (_gate) { _interaction?.SetPhoneLocked(locked); }
+        Volatile.Read(ref _interaction)?.SetPhoneLocked(locked);
     }
     private readonly object _gate = OpenVrRuntimeHost.ApiGate;
     private readonly float _shortEdgeMeters;
-    private readonly OpenVrRetainedVideoTexture _lastTexture = new();
+    private readonly object _videoLifetime = new();
+    private readonly OpenVrPhoneVideoSurface? _videoSurface;
     private OpenVrPhoneInteraction? _interaction;
     private CVROverlay? _overlay;
     private ulong _handle = OpenVR.k_ulOverlayHandleInvalid;
-    private bool _disposed;
+    private readonly string _key;
+    private readonly IDisposable? _runtimeLease;
+    private Task? _retirement;
+    private volatile bool _disposed;
 
     public OpenVrSceneOverlay(OpenVrOverlaySettings settings, OpenVrVideoSettingsChannel? videoSettings = null, OpenVrTranslationChannel? translation = null,
         OpenVrClipboardChannel? clipboard = null, Func<OpenVrPhonePlaceholderState>? phoneState = null)
@@ -98,10 +114,13 @@ internal sealed class OpenVrSceneOverlay : IOpenVrSceneOverlay
 
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(settings.WidthMeters, 0);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(settings.DistanceMeters, 0);
+        _key = settings.Key;
+        OpenVrRuntimeHost.Retirements.CheckAvailable(_key);
         _shortEdgeMeters = settings.WidthMeters;
 
         try
         {
+            _runtimeLease = OpenVrRuntimeHost.AcquireConsumer();
             EVRInitError initializationError = EVRInitError.None;
             CVRSystem system = OpenVrRuntimeHost.GetOrStart(ref initializationError);
             if (initializationError != EVRInitError.None)
@@ -134,13 +153,14 @@ internal sealed class OpenVrSceneOverlay : IOpenVrSceneOverlay
                 _overlay.SetOverlayInputMethod(_handle, VROverlayInputMethod.None),
                 OpenVrReasonCodes.OverlayInputFailed,
                 "SteamVR 手机浮窗输入模式设置失败");
+            _videoSurface = new(_overlay, _handle);
             _interaction = new OpenVrPhoneInteraction(
                 _gate,
                 system,
                 _overlay,
                 _handle,
                 settings.DistanceMeters,
-                SubmitRetainedTexture, videoSettings, translation, clipboard, phoneState);
+                _videoSurface.SetVisible, videoSettings, translation, clipboard, phoneState);
             _interaction.PhoneInputReceived += OnPhoneInputReceived;
         }
         catch (OpenVrOverlayException)
@@ -191,25 +211,29 @@ internal sealed class OpenVrSceneOverlay : IOpenVrSceneOverlay
             unlockKeypadEnabled);
     }
 
-    public void Submit(GpuVideoFrame frame)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (frame.NativeTexturePointer == nint.Zero)
-        {
-            throw new ArgumentException("GPU frame texture pointer must not be zero.", nameof(frame));
-        }
+    public void SubmitRecoveryFrame(GpuVideoFrame frame, Action visible) => TrySubmitVideo(frame, visible);
 
-        lock (_gate)
+    public void Submit(GpuVideoFrame frame) => TrySubmitVideo(frame, null);
+
+    public bool TrySubmitVideo(GpuVideoFrame frame, Action? recovered, bool useDx12 = false)
+    {
+        if (frame.NativeTexturePointer == nint.Zero)
+        { throw new ArgumentException("GPU frame texture pointer must not be zero.", nameof(frame)); }
+
+        lock (_videoLifetime)
         {
-            _lastTexture.Update(frame.NativeTexturePointer);
-            float widthMeters = CalculateOverlayWidthMeters(
-                _shortEdgeMeters,
-                frame.Width,
-                frame.Height);
-            _interaction!.UpdateFrameGeometry(widthMeters, frame.Width, frame.Height);
-            _interaction.PrepareVideoSubmission();
-            if (IsVisible) { SubmitRetainedTexture(); }
-            _interaction.ConfirmFrameGeometry();
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            float widthMeters = CalculateOverlayWidthMeters(_shortEdgeMeters, frame.Width, frame.Height);
+            // Keep even a hidden overlay's texture current. A recall only shows
+            // the handle, including when a static phone sends no further frames.
+            if (!_videoSurface!.Submit(frame, recovered, useDx12)) { return false; }
+            lock (_gate)
+            {
+                _interaction!.UpdateFrameGeometry(widthMeters, frame.Width, frame.Height, frame.ClassicShell);
+                _interaction.RefreshTrackedPresentation();
+                _interaction.ConfirmFrameGeometry();
+            }
+            return true;
         }
     }
 
@@ -224,22 +248,20 @@ internal sealed class OpenVrSceneOverlay : IOpenVrSceneOverlay
 
     public void DisconnectVideo()
     {
-        lock (_gate)
+        lock (_videoLifetime)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            _interaction!.DisconnectVideo();
-            _ = _overlay!.HideOverlay(_handle);
-            _ = _overlay.ClearOverlayTexture(_handle);
-            _lastTexture.Dispose();
+            lock (_gate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                _interaction!.DisconnectVideo();
+                try { _videoSurface!.SetVisible(false); }
+                finally
+                {
+                    _ = _overlay!.ClearOverlayTexture(_handle);
+                }
+            }
+            _videoSurface!.Reset();
         }
-    }
-
-    private void SubmitRetainedTexture()
-    {
-        if (_lastTexture.Pointer == 0) { return; }
-        Texture_t texture = new() { handle = _lastTexture.Pointer, eType = ETextureType.DirectX, eColorSpace = EColorSpace.Auto };
-        Check(_overlay!.SetOverlayTexture(_handle, ref texture),
-            OpenVrReasonCodes.OverlayTextureFailed, "SteamVR 手机画面提交失败");
     }
 
     internal static float CalculateOverlayWidthMeters(
@@ -259,10 +281,10 @@ internal sealed class OpenVrSceneOverlay : IOpenVrSceneOverlay
     public void Hide()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        lock (_gate)
-        {
-            _interaction?.StopPresentation();
-        }
+        if (!Monitor.TryEnter(_gate, TimeSpan.FromMilliseconds(250)))
+        { throw new OpenVrOverlayException(OpenVrReasonCodes.OverlayHideFailed, "VR 输入忙，进入浮窗清理"); }
+        try { _interaction?.StopPresentation(); }
+        finally { Monitor.Exit(_gate); }
     }
 
     public OpenVrBindingResult OpenBindingUi()
@@ -276,15 +298,19 @@ internal sealed class OpenVrSceneOverlay : IOpenVrSceneOverlay
 
     public void Dispose()
     {
+        OpenVrRuntimeHost.Retirements.Run(_key, ref _retirement, () =>
+        {
+            _disposed = true;
+            _interaction?.RequestStop();
+            lock (_videoLifetime) { DisposeAfterVideo(); }
+        }, TimeSpan.FromSeconds(2));
+    }
+
+    private void DisposeAfterVideo()
+    {
         OpenVrPhoneInteraction? interaction;
         lock (_gate)
         {
-            if (_disposed)
-            {
-                return;
-            }
-
-            _disposed = true;
             interaction = _interaction;
             _interaction = null;
             if (interaction is not null)
@@ -306,8 +332,9 @@ internal sealed class OpenVrSceneOverlay : IOpenVrSceneOverlay
             }
 
             _overlay = null;
-            _lastTexture.Dispose();
         }
+        _videoSurface?.Dispose();
+        _runtimeLease?.Dispose();
     }
 
     private void OnPhoneInputReceived(OpenVrPhoneInputCommand command) =>

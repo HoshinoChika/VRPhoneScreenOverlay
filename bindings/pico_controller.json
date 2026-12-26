@@ -3,6 +3,22 @@
   "alias_info": {},
   "app_key": "local.spacedraglite.desktop.v1",
   "bindings": {
+    "/actions/keys": { "sources": [
+        {"path": "/user/hand/left/input/x", "mode": "button", "inputs": {"click": {"output": "/actions/keys/in/primary"}}},
+        {"path": "/user/hand/left/input/y", "mode": "button", "inputs": {"click": {"output": "/actions/keys/in/secondary"}}},
+        {"path": "/user/hand/left/input/joystick", "mode": "button", "inputs": {"click": {"output": "/actions/keys/in/stick"}}},
+        {"path": "/user/hand/right/input/a", "mode": "button", "inputs": {"click": {"output": "/actions/keys/in/primary"}}},
+        {"path": "/user/hand/right/input/b", "mode": "button", "inputs": {"click": {"output": "/actions/keys/in/secondary"}}},
+        {"path": "/user/hand/right/input/joystick", "mode": "button", "inputs": {"click": {"output": "/actions/keys/in/stick"}}}
+    ] },
+    "/actions/holds": { "sources": [
+        {"path": "/user/hand/left/input/x", "mode": "button", "inputs": {"long": {"output": "/actions/holds/in/primary"}}, "parameters": {"long_press_delay": 1}},
+        {"path": "/user/hand/left/input/y", "mode": "button", "inputs": {"long": {"output": "/actions/holds/in/secondary"}}, "parameters": {"long_press_delay": 1}},
+        {"path": "/user/hand/left/input/joystick", "mode": "button", "inputs": {"long": {"output": "/actions/holds/in/stick"}}, "parameters": {"long_press_delay": 1}},
+        {"path": "/user/hand/right/input/a", "mode": "button", "inputs": {"long": {"output": "/actions/holds/in/primary"}}, "parameters": {"long_press_delay": 1}},
+        {"path": "/user/hand/right/input/b", "mode": "button", "inputs": {"long": {"output": "/actions/holds/in/secondary"}}, "parameters": {"long_press_delay": 1}},
+        {"path": "/user/hand/right/input/joystick", "mode": "button", "inputs": {"long": {"output": "/actions/holds/in/stick"}}, "parameters": {"long_press_delay": 1}}
+    ] },
     "/actions/main": {
       "poses": [
         {
@@ -33,7 +49,7 @@
           },
           "mode": "button",
           "parameters": {
-            "long_press_delay": 0.65,
+            "long_press_delay": 1,
             "long_press_expiry": 3
           },
           "path": "/user/hand/right/input/b"
@@ -49,7 +65,7 @@
           },
           "mode": "button",
           "parameters": {
-            "long_press_delay": 0.65,
+            "long_press_delay": 1,
             "long_press_expiry": 3
           },
           "path": "/user/hand/right/input/a"

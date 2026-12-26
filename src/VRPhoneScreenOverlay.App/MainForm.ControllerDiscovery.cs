@@ -9,6 +9,10 @@ internal sealed partial class MainForm
     private ControllerDiscoverySnapshot _detectedController = new(false, null, "CONTROLLER_NOT_CONNECTED");
     private bool _controllerMonitorRunning;
 
+    internal static bool RequiresGuideRead(ControllerDiscoverySnapshot previous, ControllerHandPreference? previousHand,
+        ControllerDiscoverySnapshot current, ControllerHandPreference hand) =>
+        previousHand != hand || previous.Connected != current.Connected || previous.ControllerType != current.ControllerType;
+
     private ControllerBindingGuide DescribeSelectedGuide(ControllerBindingGuide guide, string key) => guide with
     {
         SelectionKey = key,
@@ -19,24 +23,23 @@ internal sealed partial class MainForm
     private async void OnControllerDiscoveryShown(object? sender, EventArgs args)
     {
         if (_controllerMonitorRunning || IsDisposed || Disposing) { return; }
-        using UiOperationLifetime.Lease? lease = _uiOperations.TryEnter(_formLifetime.Token);
+        using UiOperationLifetime.Lease? lease = _uiOperations.TryEnter(_formLifetime.Token, backgroundMonitor: true);
         if (lease is null) { return; }
         _controllerMonitorRunning = true;
         try
         {
             using PeriodicTimer timer = new(TimeSpan.FromSeconds(2));
             ControllerHandPreference? previousHand = null;
-            ControllerDiscoverySnapshot? previous = null;
             do
             {
                 ControllerHandPreference hand = _settings.Snapshot.Value.ControllerHand;
                 ControllerDiscoverySnapshot detected = await ControllerBindingGuideService.DetectAsync(
                     hand == ControllerHandPreference.Left ? OpenVrControllerHand.Left : OpenVrControllerHand.Right, lease.Token).ConfigureAwait(true);
-                if (IsDisposed || Disposing || _bindingGuideView.IsRestoringDefaults) { continue; }
-                if (detected == previous && previousHand == hand) { continue; }
-                previous = detected;
-                previousHand = hand;
+                if (IsDisposed || Disposing) { continue; }
+                bool readGuide = RequiresGuideRead(_detectedController, previousHand, detected, hand);
                 _detectedController = detected;
+                previousHand = hand;
+                if (!readGuide) { continue; }
                 int revision = ++_bindingGuideRevision;
                 _bindingGuideView.ControllerSelector.TryGetSelectedValue(out string selected);
                 ControllerBindingGuide guide = await ControllerBindingGuideService.ReadDetectedAsync(detected, selected, lease.Token).ConfigureAwait(true);

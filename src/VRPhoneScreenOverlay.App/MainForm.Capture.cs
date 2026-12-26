@@ -1,29 +1,44 @@
 using VRPhoneScreenOverlay.Diagnostics;
+using VRPhoneScreenOverlay.Session;
 
 namespace VRPhoneScreenOverlay.App;
 
 internal sealed partial class MainForm
 {
-    private DiagnosticCaptureService? _captureService;
-    private System.Windows.Forms.Timer? _capturePulseTimer;
+    private readonly DiagnosticCaptureService _captureService;
+    private readonly System.Windows.Forms.Timer _capturePulseTimer = new() { Interval = 1000 };
     private string? _lastCaptureStatus;
 
-    private void InitializeCapture(DiagnosticCaptureService? service)
+    private void InitializeCapture()
     {
-        _captureService = service;
-        _aboutPage.CaptureButton.Enabled = service is not null;
-        _aboutPage.ExportCaptureButton.Enabled = service is not null;
         _aboutPage.CaptureButton.Click += OnCaptureClicked;
         _aboutPage.ExportCaptureButton.Click += OnExportCaptureClicked;
-        if (service is null) { return; }
-        _capturePulseTimer = new() { Interval = 1000 };
-        _capturePulseTimer.Tick += (_, _) => { service.Pulse(); RefreshCapture(); };
+        _capturePulseTimer.Tick += (_, _) =>
+        {
+            _captureService.Pulse();
+            RefreshCapture();
+            long now = Environment.TickCount64;
+            if (_desktopWindow is { } desktop)
+            {
+                if (_metricFrameRate.Visible) { UpdateDesktopDashboard(); }
+                if (desktop.DisplayedFrame is null || desktop.Ended) { _homePage.ClearTrends(); }
+                else { _homePage.SampleMetrics(now / 1000, null, now - desktop.LastFrameAt < 3000 ? desktop.FramesPerSecond : null, null); }
+            }
+            else if (_phoneOverlay.Snapshot is { State: PhoneOverlayState.Running } video)
+            {
+                if (_metricFrameRate.Visible)
+                { SetControlText(_metricFrameRate, FrameRateText(video.FramesPerSecond, video.LastSubmissionTick)); }
+                bool fresh = video.LastSubmissionTick > 0 && now - video.LastSubmissionTick < 3000;
+                _homePage.SampleMetrics(now / 1000, fresh && video.AverageBitrateMbps > 0 ? video.AverageBitrateMbps : null,
+                    fresh ? video.FramesPerSecond : null, fresh && video.HasLatencySamples ? video.AverageLatencyMilliseconds : null);
+            }
+        };
         _capturePulseTimer.Start();
     }
 
     private async void OnExportCaptureClicked(object? sender, EventArgs args)
     {
-        if (_captureService is null || _aboutOperationInProgress) { return; }
+        if (_aboutOperationInProgress) { return; }
         _aboutPage.ExportCaptureButton.Enabled = false;
         try
         {
@@ -44,7 +59,7 @@ internal sealed partial class MainForm
 
     private async void OnCaptureClicked(object? sender, EventArgs args)
     {
-        if (_captureService is null || _aboutOperationInProgress) { return; }
+        if (_aboutOperationInProgress) { return; }
         _aboutPage.CaptureButton.Enabled = false;
         try
         {
@@ -63,8 +78,9 @@ internal sealed partial class MainForm
 
     private void RefreshCapture()
     {
-        if (_captureService is null || _lastCaptureStatus == _captureService.Status) { return; }
-        _lastCaptureStatus = _captureService.Status;
-        _aboutPage.SetCaptureStatus(_lastCaptureStatus);
+        string status = _captureService.Status;
+        if (_lastCaptureStatus == status) { return; }
+        _lastCaptureStatus = status;
+        _aboutPage.SetCaptureStatus(status);
     }
 }

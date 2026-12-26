@@ -32,10 +32,10 @@ internal sealed class MftAsyncFlow : IDisposable
 
     public async ValueTask WaitForInputAsync(TimeSpan timeout, CancellationToken token)
     {
-        ThrowIfUnavailable();
+        lock (_gate) { CheckInputAvailable(); }
         if (!await _input.WaitAsync(timeout, token).ConfigureAwait(false))
         { throw Error("MEDIA_MFT_INPUT_TIMEOUT", "等待解码器输入许可超时"); }
-        ThrowIfUnavailable();
+        lock (_gate) { CheckInputAvailable(); }
         Interlocked.Increment(ref _inputConsumed);
     }
 
@@ -43,7 +43,7 @@ internal sealed class MftAsyncFlow : IDisposable
     {
         lock (_gate)
         {
-            ThrowIfUnavailable();
+            CheckInputAvailable();
             _draining = true;
             _drainComplete = false;
             while (_input.Wait(0)) { }
@@ -65,24 +65,11 @@ internal sealed class MftAsyncFlow : IDisposable
         lock (_gate) { drain = _drained?.Task ?? throw new InvalidOperationException("Drain was not started."); }
         try { await drain.WaitAsync(timeout, token).ConfigureAwait(false); }
         catch (TimeoutException error) { throw new MediaDecoderException("MEDIA_MFT_DRAIN_TIMEOUT", "等待解码器排空超时", error); }
-        ThrowIfFailed();
         lock (_gate)
         {
+            _failure?.Throw();
             ObjectDisposedException.ThrowIf(_closed, this);
             if (!_drainComplete) { throw Error("MEDIA_MFT_DRAIN_INCOMPLETE", "解码器没有确认排空完成"); }
-        }
-    }
-
-    public void ResetAfterFlush()
-    {
-        lock (_gate)
-        {
-            ThrowIfFailed();
-            ObjectDisposedException.ThrowIf(_closed, this);
-            while (_input.Wait(0)) { }
-            _drained?.TrySetException(Error("MEDIA_MFT_DRAIN_FLUSHED", "解码器排空被清空操作中断"));
-            _drained = null;
-            _draining = false;
         }
     }
 
@@ -108,14 +95,11 @@ internal sealed class MftAsyncFlow : IDisposable
         _drained?.TrySetResult();
     }
 
-    private void ThrowIfUnavailable()
+    private void CheckInputAvailable()
     {
-        lock (_gate)
-        {
-            ThrowIfFailed();
-            ObjectDisposedException.ThrowIf(_closed, this);
-            if (_draining) { throw Error("MEDIA_MFT_INPUT_DURING_DRAIN", "排空期间不能提交解码输入"); }
-        }
+        _failure?.Throw();
+        ObjectDisposedException.ThrowIf(_closed, this);
+        if (_draining) { throw Error("MEDIA_MFT_INPUT_DURING_DRAIN", "排空期间不能提交解码输入"); }
     }
 
     public void ThrowIfFailed() { lock (_gate) { _failure?.Throw(); } }

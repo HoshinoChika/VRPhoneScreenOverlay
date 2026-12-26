@@ -6,11 +6,11 @@
   "customization": {
     "patch": "third_party/scrcpy/vrphonescreen-user-activity.patch",
     "controlMessageType": 127,
-    "purpose": "Stateless user activity and device-side guarded wake without unconditional panel-on",
+    "purpose": "Stateless user activity, guarded wake, clearing all contacts on Android gesture cancellation, and ordered clipboard paste dispatch, and an optional desktop UHID keyboard",
     "guardedWakeControlMessageType": 128,
-    "patchSha256": "bf45c531d9e1015161d27fb5cfcdd75add8eb36a8c65b90f3ff27d7080dbb3fe"
+    "patchSha256": "476245518cdc27e994c39b7d3b9d230ae884250c79547cde53673bf215b2f768"
   },
   "files": {
-    "scrcpy-server-v4.1": "498911c707b4a21a6b7b163833b222b2d4bd58dc96f692da1dc3a6db4cd30177"
+    "scrcpy-server-v4.1": "ebcf4757fdad66266f2a442e79c7926a83f1f289ed121e8c2dc747c6ad536efd"
   }
 }

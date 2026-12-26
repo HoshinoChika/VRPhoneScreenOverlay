@@ -4,6 +4,7 @@ namespace VRPhoneScreenOverlay.App.Views;
 partial class TranslationSettingsView
 {
     private TextBox key;
+    private SurfacePanel keyFrame;
     private SurfacePanel card;
     private Label serverLamp;
     private SurfacePanel builtInModule;
@@ -30,6 +31,7 @@ partial class TranslationSettingsView
 
     private void InitializeComponent()
     {
+        keyFrame = new SurfacePanel();
         key = new TextBox(); paste = new ModernButton(); save = new ModernButton(); clear = new ModernButton(); cancel = new ModernButton();
         status = new Label(); title = new Label(); apiLamp = new Label(); apiState = new Label();
         SuspendLayout();
@@ -59,7 +61,11 @@ partial class TranslationSettingsView
         Size = new Size(596, 424);
         AutoScaleMode = AutoScaleMode.None;
         title.Font = new Font("Microsoft YaHei UI", 12F, FontStyle.Bold); title.Text = "DeepSeek API"; title.Location = new Point(18, 18); title.Size = new Size(350, 28);
-        key.BackColor = UiPalette.SurfaceRaised; key.ForeColor = UiPalette.TextPrimary; key.BorderStyle = BorderStyle.FixedSingle; key.Location = new Point(18, 120); key.Size = new Size(448, 28); key.UseSystemPasswordChar = true; key.MaxLength = 512;
+        key.BackColor = UiPalette.Window;
+        key.ForeColor = UiPalette.TextPrimary;
+        key.BorderStyle = BorderStyle.None;
+        key.UseSystemPasswordChar = true;
+        key.MaxLength = 512;
         paste.Text = "粘贴"; paste.Location = new Point(478, 117); paste.Size = new Size(90, 32);
         save.Primary = true; save.Text = "验证并保存"; save.Location = new Point(18, 164); save.Size = new Size(130, 34);
         clear.Text = "清除 Key"; clear.Location = new Point(160, 164); clear.Size = new Size(110, 34);
@@ -67,7 +73,7 @@ partial class TranslationSettingsView
         apiLamp.Text = "●"; apiLamp.Font = new Font("Microsoft YaHei UI", 18F); apiLamp.Location = new Point(18, 218); apiLamp.Size = new Size(36, 36); apiLamp.ForeColor = UiPalette.Danger;
         apiState.Text = "未配置可用 API"; apiState.Location = new Point(62, 222); apiState.Size = new Size(500, 28);
         status.Location = new Point(18, 290); status.Size = new Size(550, 76); status.ForeColor = UiPalette.TextSecondary;
-        Controls.AddRange([title, key, paste, save, clear, cancel, apiLamp, apiState, status]);
+        Controls.AddRange([title, paste, save, clear, cancel, apiLamp, apiState, status]);
         apiLamp.Name = "apiLamp";
         apiState.Name = "apiState";
         apiHelp.HelpText = "选择只改变 API 来源，不清除个人 Key。个人 Key 未填写或失效时不会自动切换。验证会发送测试图片并产生少量 API 用量。";
@@ -80,7 +86,6 @@ partial class TranslationSettingsView
         stateHelp.Name = "stateHelp";
         Controls.Add(apiHelp);
         Controls.Add(stateHelp);
-        key.Location = new Point(18, 210);
         paste.Location = new Point(478, 207);
         save.Location = new Point(18, 254);
         clear.Location = new Point(160, 254);
@@ -126,8 +131,15 @@ partial class TranslationSettingsView
         key.Name = "key";
         paste.Name = "paste";
         key.Font = paste.Font;
-        key.Location = new Point(18, 61);
-        key.Size = new Size(448, 32);
+        keyFrame.Name = "keyFrame";
+        keyFrame.Location = new Point(18, 61);
+        keyFrame.Size = new Size(424, 32);
+        keyFrame.SurfaceColor = UiPalette.Window;
+        keyFrame.BorderColor = UiPalette.Border;
+        keyFrame.CornerRadius = 8;
+        keyFrame.Controls.Add(key);
+        key.Location = new Point(8, 6);
+        key.Size = new Size(408, 22);
         paste.Location = new Point(478, 61);
         save.Location = new Point(18, 108);
         clear.Location = new Point(160, 108);
@@ -141,7 +153,7 @@ partial class TranslationSettingsView
         apiState.BackColor = Color.Transparent;
         status.BackColor = Color.Transparent;
         builtInModule.Controls.AddRange([builtIn, builtInState, serverLamp]);
-        personalModule.Controls.AddRange([personal, key, paste, save, clear, apiLamp, apiState, status, stateHelp]);
+        personalModule.Controls.AddRange([personal, keyFrame, paste, save, clear, apiLamp, apiState, status, stateHelp]);
         Controls.Add(builtInModule);
         Controls.Add(personalModule);
         card.Name = "card";
@@ -158,7 +170,6 @@ partial class TranslationSettingsView
         personalModule.Size = new Size(572, 246);
         builtIn.Size = personal.Size = new Size(536, 34);
         paste.Location = new Point(454, 61);
-        key.Size = new Size(424, 32);
         status.Size = new Size(536, 42);
         card.Controls.AddRange([title, apiHelp, cancel, builtInModule, personalModule]);
         Controls.Add(card);

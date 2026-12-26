@@ -41,7 +41,7 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
             resourceDirectory,
             log,
             options,
-            new PreserveSharedAdbServer())
+            new PreserveSharedAdbServer(), discoverLan: WirelessLanDiscovery.QueryAsync)
     {
     }
 
@@ -50,17 +50,21 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
         IAndroidConnectionLogSink log,
         AndroidConnectionServiceOptions options,
         IAdbServerShutdown adbServerShutdown,
-        Func<CancellationToken, ValueTask<IAdbCommandRunner>>? wirelessRunnerFactory = null)
+        Func<CancellationToken, ValueTask<IAdbCommandRunner>>? wirelessRunnerFactory = null,
+        IAdbClient? client = null,
+        Func<string, CancellationToken, ValueTask<string>>? discoverLan = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(resourceDirectory);
         _resourceDirectory = Path.GetFullPath(resourceDirectory);
         _runtimeFiles = new AdbRuntimeFiles(_resourceDirectory, log: log);
-        _wireless = new WirelessAdbConnector(wirelessRunnerFactory ?? CreateWirelessRunnerAsync);
+        _client = client;
+        _managedRunnerFactory = wirelessRunnerFactory ?? CreateWirelessRunnerAsync;
+        _discoverLan = discoverLan;
+        _wireless = new WirelessAdbConnector(_managedRunnerFactory, discoverLan: discoverLan);
         _log = log ?? throw new ArgumentNullException(nameof(log));
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        _wirelessReconnect = new(options.WirelessReconnectPath, wirelessRunnerFactory ?? CreateWirelessRunnerAsync);
+        _wirelessReconnect = new(options.WirelessReconnectPath, _managedRunnerFactory);
         _connectionPreferences = new(options.ConnectionPreferencesPath);
-        _managedRunnerFactory = wirelessRunnerFactory ?? CreateWirelessRunnerAsync;
         _adbServerShutdown = adbServerShutdown ??
             throw new ArgumentNullException(nameof(adbServerShutdown));
         _snapshot = new AndroidConnectionSnapshot(
@@ -106,6 +110,7 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
             [],
             null,
             null);
+        if (_discoverLan is not null) { System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += NetworkChanged; }
         _discoveryTask = RunDiscoveryLoopAsync(_stopSource.Token);
         return ValueTask.CompletedTask;
     }
@@ -124,13 +129,9 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceKey);
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!Snapshot.Devices.Any(device =>
-                string.Equals(device.DeviceKey, deviceKey, StringComparison.Ordinal)))
-        {
-            return;
-        }
-        if (_connectionPreferences.Enabled && Snapshot.Devices.First(device => device.DeviceKey == deviceKey) is { } requested &&
-            !ConnectionPreferencesStore.Supports(_connectionPreferences.Value.Method, requested.Transport))
+        AndroidDeviceView? requested = Snapshot.Devices.FirstOrDefault(device => device.DeviceKey == deviceKey);
+        if (requested is null) { return; }
+        if (_connectionPreferences.Enabled && !ConnectionPreferencesStore.Supports(_connectionPreferences.Value.Method, requested.Transport))
         { throw new AndroidConnectionException("CONNECTION_METHOD_MISMATCH", "请先选择与此设备对应的 USB 或无线连接方式"); }
 
         if (_activeDeviceKey != deviceKey) { MarkTransportUnavailable(); }
@@ -233,6 +234,11 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
                 // this requested endpoint; never infer identity from another ready phone.
                 string? service = await _client.ResolveWirelessServiceAsync(endpoint, cancellationToken)
                     .ConfigureAwait(false);
+                if (service is null && _discoverLan is not null)
+                {
+                    string services = await _discoverLan("_adb-tls-connect._tcp", cancellationToken).ConfigureAwait(false);
+                    service = WirelessAdbEndpoint.FindConnectService(services, endpoint);
+                }
                 if (service is not null)
                 {
                     lock (_snapshotGate)
@@ -284,6 +290,7 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
         }
 
         _disposed = true;
+        if (_discoverLan is not null) { System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= NetworkChanged; }
         PublishFromCurrent(
             AndroidConnectionState.Stopping,
             AndroidReasonCodes.Stopping,
@@ -335,14 +342,6 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
         _runtimeFiles.Dispose();
         _wirelessOperationGate.Dispose();
         _operationGate.Dispose();
-    }
-
-    internal async ValueTask ScanOnceForTestAsync(CancellationToken cancellationToken) =>
-        await ScanOnceAsync(manualRefresh: true, cancellationToken).ConfigureAwait(false);
-
-    internal void SetClientForTest(IAdbClient client)
-    {
-        _client = client;
     }
 
     internal bool TryResolveReadyDevice(
@@ -464,17 +463,17 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
                 supportedDevices = CanonicalizeManagedConnections(supportedDevices, list.WirelessServices);
                 await ReconcilePreferencesAsync([.. list.Devices.Select(device => WithPhysicalIdentity(device, list.WirelessServices)), .. supportedDevices], list.WirelessServices, cancellationToken).ConfigureAwait(false);
             }
-            foreach (string key in _deviceMetadata.Keys.Where(key => !supportedDevices.Any(device => device.DeviceKey == key && device.Status == AndroidDeviceStatus.Ready)).ToArray())
+            var devicesByKey = supportedDevices.ToDictionary(device => device.DeviceKey, StringComparer.Ordinal);
+            foreach (string key in _deviceMetadata.Keys)
             {
-                _deviceMetadata.Remove(key);
+                if (!devicesByKey.TryGetValue(key, out AdbDeviceRecord? device) || device.Status != AndroidDeviceStatus.Ready)
+                { _deviceMetadata.Remove(key); }
             }
             DateTimeOffset scanTime = DateTimeOffset.UtcNow;
             lock (_snapshotGate)
             {
                 _lastWirelessServices = list.WirelessServices;
-                _devicesByKey = supportedDevices.ToDictionary(
-                    device => device.DeviceKey,
-                    StringComparer.Ordinal);
+                _devicesByKey = devicesByKey;
             }
             string scanSignature = string.Join(
                 ';',
@@ -586,8 +585,14 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
             {
                 try
                 {
+                    string? services = list.WirelessServices;
+                    if (selected.Transport == AndroidTransport.Network && services is null &&
+                        selected.Serial.TrimEnd('.').EndsWith("._adb-tls-connect._tcp", StringComparison.Ordinal))
+                    {
+                        services = await ReadConnectServicesAsync(selected.Serial, cancellationToken).ConfigureAwait(false);
+                    }
                     await _connectionPreferences.RememberAsync(selected, OriginalDisplayName(selected), _selectedDetails?.Model ?? selected.Model,
-                        list.WirelessServices, null, cancellationToken).ConfigureAwait(false);
+                        services, null, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
                 { WriteLog("connection_history", "CONNECTION_HISTORY_SAVE_FAILED", "连接已建立，但历史记录保存失败"); }
@@ -719,8 +724,8 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
 
         Publish(
             AndroidConnectionState.WaitingForDevice,
-            AndroidReasonCodes.WaitingForDevice,
-            "等待手机连接：手机打开USB调试并连接电脑，或者使用无线连接配对。",
+            _wirelessRouteMismatch ? "WIRELESS_ROUTE_MISMATCH" : AndroidReasonCodes.WaitingForDevice,
+            _wirelessRouteMismatch ? WirelessLanDiscovery.RouteHint : "等待手机连接：手机打开USB调试并连接电脑，或者使用无线连接配对。",
             CreateViews(devices, null),
             null,
             scanTime);
@@ -770,12 +775,11 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
     private AdbDeviceRecord WithPhysicalIdentity(AdbDeviceRecord device, string? services)
     {
         AdbProbeResult? probe = _deviceMetadata.TryGetValue(device.DeviceKey, out var entry) ? entry.Probe : null;
-        AdbDeviceRecord value = device with
-        {
-            PhysicalDeviceKey = device.Transport == AndroidTransport.Usb ? AdbOutputParser.CreateDeviceKey(device.Serial) : probe?.PhysicalDeviceKey ?? device.PhysicalDeviceKey,
-            RecognizedName = probe is null ? device.RecognizedName : AndroidDeviceIdentity.DisplayName(probe)
-        };
-        return value with { PhysicalDeviceKey = AndroidPhysicalDeviceIdentity.Current(value, services, _connectionPreferences.Value) };
+        string physical = device.Transport == AndroidTransport.Usb ? device.DeviceKey :
+            probe?.PhysicalDeviceKey ?? AndroidPhysicalDeviceIdentity.Current(device, services, _connectionPreferences.Value);
+        string? name = probe is null ? device.RecognizedName : AndroidDeviceIdentity.DisplayName(probe);
+        return device.PhysicalDeviceKey == physical && device.RecognizedName == name ? device :
+            device with { PhysicalDeviceKey = physical, RecognizedName = name };
     }
 
     private async ValueTask ReconcilePhysicalDevicesAsync(IReadOnlyList<AdbDeviceRecord> devices, IReadOnlyList<AdbDeviceRecord> aliases, string? services, CancellationToken cancellationToken)
@@ -789,10 +793,11 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
         devices.Select(device =>
         {
             AdbProbeResult? identity = _deviceMetadata.TryGetValue(device.DeviceKey, out var entry) ? entry.Probe : null;
-            string physical = AndroidPhysicalDeviceIdentity.Current(WithPhysicalIdentity(device, _lastWirelessServices), _lastWirelessServices, _connectionPreferences.Value);
+            AdbDeviceRecord resolved = WithPhysicalIdentity(device, _lastWirelessServices);
+            string? physical = resolved.PhysicalDeviceKey;
             string? customName = _connectionPreferences.Value.Devices.FirstOrDefault(saved => saved.Transport == device.Transport && AndroidPhysicalDeviceIdentity.Saved(saved) == physical)?.CustomName;
             return new AndroidDeviceView(device.DeviceKey,
-                customName ?? OriginalDisplayName(device),
+                customName ?? OriginalDisplayName(resolved),
                 identity is null || string.IsNullOrWhiteSpace(identity.Model) ? device.Model : identity.Model,
                 device.Status, device.Transport, device.DeviceKey == selectedDeviceKey, identity?.AndroidVersion ?? "")
             { PhysicalDeviceKey = physical };
@@ -907,9 +912,8 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
 
     private string OriginalDisplayName(AdbDeviceRecord device)
     {
-        if (_deviceMetadata.TryGetValue(device.DeviceKey, out var entry) && entry.Probe is { } probe)
-        { return AndroidDeviceIdentity.DisplayName(probe); }
-        string physical = AndroidPhysicalDeviceIdentity.Current(WithPhysicalIdentity(device, _lastWirelessServices), _lastWirelessServices, _connectionPreferences.Value);
+        if (device.RecognizedName is { } name) { return name; }
+        string? physical = device.PhysicalDeviceKey;
         lock (_snapshotGate)
         {
             string? known = _devicesByKey.Values.FirstOrDefault(route => route.PhysicalDeviceKey == physical && route.RecognizedName is not null)?.RecognizedName;
@@ -919,7 +923,7 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionServi
     }
 
     private string DisplayName(AdbDeviceRecord device) => _connectionPreferences.Value.Devices.FirstOrDefault(saved => saved.Transport == device.Transport &&
-        AndroidPhysicalDeviceIdentity.Saved(saved) == AndroidPhysicalDeviceIdentity.Current(WithPhysicalIdentity(device, _lastWirelessServices), _lastWirelessServices, _connectionPreferences.Value))?.CustomName ?? OriginalDisplayName(device);
+        AndroidPhysicalDeviceIdentity.Saved(saved) == device.PhysicalDeviceKey)?.CustomName ?? OriginalDisplayName(device);
 
 }
 

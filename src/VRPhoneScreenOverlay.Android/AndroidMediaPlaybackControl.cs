@@ -193,13 +193,6 @@ internal sealed class AndroidMediaPlaybackControl(
         TimeSpan.FromSeconds(3),
         cancellationToken);
 
-    private void WriteLog(string reasonCode, string message, string deviceKey)
-    {
-        _log.TryWrite(new AndroidConnectionLogEntry(
-            DateTimeOffset.UtcNow,
-            "android_media_playback",
-            reasonCode,
-            message,
-            deviceKey));
-    }
+    private void WriteLog(string reasonCode, string message, string deviceKey) =>
+        _log.TryWrite("android_media_playback", reasonCode, message, deviceKey);
 }

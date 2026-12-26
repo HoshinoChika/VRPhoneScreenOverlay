@@ -9,7 +9,9 @@ namespace VRPhoneScreenOverlay.Session;
 public sealed class VrMenuOverlayOwner : IDisposable
 {
     private readonly object _gate = new();
+    private readonly object _videoLifetime = new();
     private IOpenVrSceneOverlay? _overlay;
+    private IOpenVrSceneOverlay? _retiring;
     private VideoLease? _lease;
     private bool _disposed;
     private bool _keepAwake;
@@ -17,6 +19,13 @@ public sealed class VrMenuOverlayOwner : IDisposable
     private bool _suspended;
     public bool IsReady { get { lock (_gate) { return _overlay is not null && !_disposed && !_suspended; } } }
     public void SuspendVideoAcquisition() { lock (_gate) { _suspended = true; } }
+
+    public void HideForClose()
+    {
+        IOpenVrSceneOverlay? overlay;
+        lock (_gate) { overlay = _overlay; }
+        overlay?.Hide();
+    }
 
     public ValueTask SwitchControllerHandAsync(OpenVrControllerHand hand, CancellationToken token)
     {
@@ -40,6 +49,15 @@ public sealed class VrMenuOverlayOwner : IDisposable
     public void Attach(IOpenVrSceneOverlay overlay)
     {
         ArgumentNullException.ThrowIfNull(overlay);
+        lock (_videoLifetime)
+        {
+            FinishRetirement();
+            AttachReady(overlay);
+        }
+    }
+
+    private void AttachReady(IOpenVrSceneOverlay overlay)
+    {
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -65,16 +83,26 @@ public sealed class VrMenuOverlayOwner : IDisposable
 
     public void Detach()
     {
-        IOpenVrSceneOverlay? overlay;
+        lock (_videoLifetime) { DetachAfterVideo(); }
+    }
+
+    private void DetachAfterVideo()
+    {
         lock (_gate)
         {
             _lease?.Retire();
             _lease = null;
-            overlay = _overlay;
+            _retiring ??= _overlay;
             _overlay = null;
         }
         // Disposal joins the input thread: never hold the owner gate here.
-        overlay?.Dispose();
+        FinishRetirement();
+    }
+
+    private void FinishRetirement()
+    {
+        _retiring?.Dispose();
+        _retiring = null;
     }
 
     public void Dispose()
@@ -116,7 +144,21 @@ public sealed class VrMenuOverlayOwner : IDisposable
             Read(overlay => overlay.SwitchControllerHandAsync(hand, cancellationToken));
         public void ConfigureLockScreenFeatures(bool keepAwakeWhileGrabbed, bool unlockKeypadEnabled) =>
             Invoke(overlay => overlay.ConfigureLockScreenFeatures(keepAwakeWhileGrabbed, unlockKeypadEnabled));
-        public void Submit(GpuVideoFrame frame) => Invoke(overlay => overlay.Submit(frame));
+        public void Submit(GpuVideoFrame frame) => TrySubmitVideo(frame, null);
+        public void SubmitRecoveryFrame(GpuVideoFrame frame, Action visible) => TrySubmitVideo(frame, visible);
+        public bool TrySubmitVideo(GpuVideoFrame frame, Action? visible, bool useDx12 = false)
+        {
+            lock (_owner._videoLifetime)
+            {
+                ObjectDisposedException.ThrowIf(_retired, this);
+                if (useDx12) { return _overlay.TrySubmitVideo(frame, visible, useDx12: true); }
+                if (visible is null) { _overlay.Submit(frame); }
+                else { _overlay.SubmitRecoveryFrame(frame, visible); }
+                return true;
+            }
+        }
+        // The lease check orders late notifications against retirement; the native
+        // implementation only publishes a flag and never enters the input gate.
         public void SetPhoneLocked(bool? locked) => Invoke(overlay => overlay.SetPhoneLocked(locked));
         // Native implementations are atomic handoffs. Input callbacks can invoke
         // these while ApiGate is held: taking the owner gate would invert locks
@@ -144,12 +186,15 @@ public sealed class VrMenuOverlayOwner : IDisposable
 
         public void Dispose()
         {
-            lock (_owner._gate)
+            lock (_owner._videoLifetime)
             {
-                if (_retired) { return; }
-                Retire();
-                _owner._lease = null;
-                _overlay.DisconnectVideo();
+                lock (_owner._gate)
+                {
+                    if (_retired) { return; }
+                    Retire();
+                }
+                try { _overlay.DisconnectVideo(); }
+                finally { lock (_owner._gate) { _owner._lease = null; } }
             }
         }
     }

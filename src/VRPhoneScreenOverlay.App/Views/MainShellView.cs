@@ -46,15 +46,23 @@ public partial class MainShellView : UserControl
     internal void ShowMainPage(Control page, NavigationButton selectedNavigation)
     {
         contextHelp.HideHelp();
-        // Reset the destination before showing it, avoiding a transient QR restart.
-        if (page is HomePageView home) { home.ShowMainContent(); }
-        else if (page is AboutPageView about) { about.ShowMainContent(); }
-        else if (page is SettingsPageView settings) { settings.ReturnFromTranslationSettings(); }
-        foreach (Control sibling in pageHost.Controls) { sibling.Visible = ReferenceEquals(sibling, page); }
-        foreach (NavigationButton button in new[] { homeNavigation, featuresNavigation, videoNavigation, settingsNavigation, aboutNavigation })
-        { button.Selected = ReferenceEquals(button, selectedNavigation); }
-        page.Visible = true;
-        page.BringToFront();
+        pageHost.SuspendLayout();
+        try
+        {
+            // Reset the destination before showing it, avoiding a transient QR restart.
+            if (page is HomePageView home) { home.ShowMainContent(); }
+            else if (page is AboutPageView about) { about.ShowMainContent(); }
+            else if (page is SettingsPageView settings) { settings.ReturnFromTranslationSettings(); }
+            foreach (Control sibling in pageHost.Controls) { sibling.Visible = ReferenceEquals(sibling, page); }
+            page.BringToFront();
+        }
+        finally { pageHost.ResumeLayout(true); }
+
+        homeNavigation.Selected = selectedNavigation == homeNavigation;
+        featuresNavigation.Selected = selectedNavigation == featuresNavigation;
+        videoNavigation.Selected = selectedNavigation == videoNavigation;
+        settingsNavigation.Selected = selectedNavigation == settingsNavigation;
+        aboutNavigation.Selected = selectedNavigation == aboutNavigation;
     }
     internal CloseConfirmationView CloseConfirmation => closeConfirmation;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]

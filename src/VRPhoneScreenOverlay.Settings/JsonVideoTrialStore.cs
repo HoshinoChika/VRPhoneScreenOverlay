@@ -212,9 +212,9 @@ public sealed class JsonVideoTrialStore(string path, TimeProvider? clock = null)
         {
             VideoTrialSnapshot current = Snapshot;
             if (_owner is null || current.StorageStatus != "ready")
-            { throw new VideoTrialException("VIDEO_TRIAL_STORAGE_UNAVAILABLE", "画面恢复记录不可用，请在画面页处理恢复提示后重试"); }
+            { throw new VideoTrialException("VIDEO_TRIAL_STORAGE_UNAVAILABLE", "画面恢复记录不可用，请在媒体页处理恢复提示后重试"); }
             if (current.RecoveryRequired)
-            { throw new VideoTrialException("VIDEO_TRIAL_RECOVERY_REQUIRED", "上次画面会话未正常结束，请先在画面页恢复参数或确认重试"); }
+            { throw new VideoTrialException("VIDEO_TRIAL_RECOVERY_REQUIRED", "上次画面会话未正常结束，请先在媒体页恢复参数或确认重试"); }
             VideoTrialDocument next = change(current.Document);
             if (ReferenceEquals(next, current.Document)) { return; }
             Validate(next);

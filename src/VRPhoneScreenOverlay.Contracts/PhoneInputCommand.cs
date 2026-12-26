@@ -1,5 +1,11 @@
 namespace VRPhoneScreenOverlay.Contracts;
 
+public static class PhoneTouchPointer
+{
+    public const long Right = -2; // Existing primary contact identifier.
+    public const long Left = 1;
+}
+
 public enum PhoneInputCommandKind
 {
     PointerDown,
@@ -23,6 +29,7 @@ public enum PhoneInputCommandKind
     WakeScreenWhileDisplayOff,
     ToggleScreenGuard,
     SynchronizeDisplayGeometry,
+    DesktopKeyboard,
 }
 
 // A completed sender operation may be metadata maintenance or deliberately
@@ -41,5 +48,6 @@ public readonly record struct PhoneInputCommand(
     float ScrollDelta = 0,
     int UnlockDigit = -1)
 {
+    public DesktopKeyboardInput? Keyboard { get; init; }
     public long? GeometryRevision { get; init; }
 }

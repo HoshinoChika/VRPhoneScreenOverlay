@@ -55,9 +55,10 @@ public static class VideoResolutionProfiles
     public static VideoResolutionProfile Resolve(
         int nativeWidth,
         int nativeHeight,
-        int requestedPercent)
+        int requestedPercent) => Resolve(Create(nativeWidth, nativeHeight), requestedPercent);
+
+    public static VideoResolutionProfile Resolve(IReadOnlyList<VideoResolutionProfile> profiles, int requestedPercent)
     {
-        IReadOnlyList<VideoResolutionProfile> profiles = Create(nativeWidth, nativeHeight);
         return profiles
             .OrderBy(profile => Math.Abs(profile.Percent - requestedPercent))
             .ThenByDescending(profile => profile.Percent)
@@ -83,7 +84,7 @@ public static class VideoResolutionProfiles
             percent,
             width,
             height,
-            percent == 100 ? 0 : Math.Max(width, height),
+            Math.Max(width, height),
             approximate);
     }
 

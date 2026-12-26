@@ -6,7 +6,7 @@ internal sealed partial class OpenVrPhoneMenuState
     private long _stickTime;
     private double _stickPosition;
 
-    // Uses the existing phone-operation hand axis (right by default), never a second input binding.
+    // Consume the axis of the hand interacting with this panel.
     public bool ProcessPanelStick(bool enabled, OpenVrMenuTarget target, float axis, long now)
     {
         bool translation = target == OpenVrMenuTarget.TranslationAction && TranslationVisible;

@@ -4,6 +4,8 @@ namespace VRPhoneScreenOverlay.App;
 // overflow. Owner's UI thread drains; handle recreation invalidates old posts.
 internal sealed class UiNotificationDispatcher : IDisposable
 {
+    private static readonly TimeSpan _tickBudget = TimeSpan.FromMilliseconds(4);
+    private readonly TimeProvider _clock;
     private readonly Control _owner;
     private readonly int _thread = Environment.CurrentManagedThreadId;
     private readonly object _gate = new();
@@ -16,9 +18,10 @@ internal sealed class UiNotificationDispatcher : IDisposable
     private string? _replayStream;
     internal long DroppedStreams { get; private set; }
 
-    internal UiNotificationDispatcher(Control owner)
+    internal UiNotificationDispatcher(Control owner, TimeProvider? clock = null)
     {
         _owner = owner;
+        _clock = clock ?? TimeProvider.System;
         _drainTimer.Tick += (_, _) => Drain(_generation);
         owner.HandleCreated += (_, _) => Schedule();
         owner.HandleDestroyed += (_, _) => { if (!_disposed) { _drainTimer.Stop(); } lock (_gate) { _generation++; _scheduled = false; } };
@@ -84,8 +87,9 @@ internal sealed class UiNotificationDispatcher : IDisposable
     {
         try
         {
-            // A bounded batch per timer tick allows close/paint messages through
-            // even when background state producers continuously refill the slots.
+            // Yield between callbacks as well as limiting their count. A slow callback
+            // runs to completion; remaining streams keep their slots for the next tick.
+            long start = _clock.GetTimestamp();
             for (int processed = 0; processed < 32; processed++)
             {
                 Action callback;
@@ -101,6 +105,7 @@ internal sealed class UiNotificationDispatcher : IDisposable
                 _replayStream = stream;
                 try { callback(); } // Business exceptions belong to the existing UI exception boundary.
                 finally { _replayStream = null; }
+                if (_clock.GetElapsedTime(start) >= _tickBudget) { return; }
             }
         }
         finally

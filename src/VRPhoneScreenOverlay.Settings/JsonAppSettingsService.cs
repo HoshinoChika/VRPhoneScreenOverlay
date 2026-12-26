@@ -1,3 +1,4 @@
+using VRPhoneScreenOverlay.Contracts;
 using System.Text.Json;
 
 namespace VRPhoneScreenOverlay.Settings;
@@ -171,8 +172,17 @@ public sealed class JsonAppSettingsService : IAppSettingsService, IAsyncDisposab
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            AppSettings value = AppSettingsPolicy.Normalize(MotionPreferences.From(Snapshot.Value).Apply(settings) with { VrcPhotoSyncEnabled = Snapshot.Value.VrcPhotoSyncEnabled, VideoUploadMode = Snapshot.Value.VideoUploadMode });
-            bool startupKnown = _startupPreferenceKnown || value.LaunchWithSteamVr != Snapshot.Value.LaunchWithSteamVr;
+            AppSettings current = Snapshot.Value;
+            AppSettings value = AppSettingsPolicy.Normalize(MotionPreferences.From(current).Apply(settings) with
+            {
+                ControllerKeys = current.ControllerKeys,
+                VrcPhotoSyncEnabled = current.VrcPhotoSyncEnabled,
+                VideoUploadMode = current.VideoUploadMode,
+                UseDx12 = current.UseDx12,
+                ClassicPhoneShell = current.ClassicPhoneShell,
+                PhoneAudioOutput = current.PhoneAudioOutput,
+            });
+            bool startupKnown = _startupPreferenceKnown || value.LaunchWithSteamVr != current.LaunchWithSteamVr;
             await WriteAtomicAsync(value, cancellationToken, startupKnown).ConfigureAwait(false);
             _startupPreferenceKnown = startupKnown;
             Publish(new(value, SettingsReasonCodes.Saved, "设置已安全保存", true));
@@ -194,6 +204,8 @@ public sealed class JsonAppSettingsService : IAppSettingsService, IAsyncDisposab
                 VideoBitrateMbps = choices.VideoBitrateMbps,
                 VideoMaximumFramesPerSecond = choices.VideoMaximumFramesPerSecond,
                 VideoUploadMode = choices.VideoUploadMode,
+                UseDx12 = choices.UseDx12,
+                ClassicPhoneShell = choices.ClassicPhoneShell,
                 UpdateChannel = choices.UpdateChannel,
             });
             await WriteAtomicAsync(value, cancellationToken).ConfigureAwait(false);
@@ -212,6 +224,33 @@ public sealed class JsonAppSettingsService : IAppSettingsService, IAsyncDisposab
             AppSettings value = Snapshot.Value with { VideoUploadMode = mode };
             await WriteAtomicAsync(value, token).ConfigureAwait(false);
             Publish(new(value, SettingsReasonCodes.VideoTransferSaved, "显卡画面处理方式已保存", true));
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async ValueTask SavePhoneAudioOutputAsync(string output, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        using OperationLease operation = EnterOperation();
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            AppSettings value = Snapshot.Value with { PhoneAudioOutput = output };
+            await WriteAtomicAsync(value, token).ConfigureAwait(false);
+            Publish(new(value, SettingsReasonCodes.Saved, "设置已安全保存", true));
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async ValueTask SaveControllerKeysAsync(ControllerKeyMap keys, CancellationToken token)
+    {
+        using OperationLease operation = EnterOperation();
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            AppSettings value = Snapshot.Value with { ControllerKeys = keys.Normalize() };
+            await WriteAtomicAsync(value, token).ConfigureAwait(false);
+            Publish(new(value, SettingsReasonCodes.Saved, "设置已安全保存", true));
         }
         finally { _gate.Release(); }
     }
@@ -235,7 +274,8 @@ public sealed class JsonAppSettingsService : IAppSettingsService, IAsyncDisposab
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            AppSettings value = Snapshot.Value with { AutoTurnOffPhoneScreen = !Snapshot.Value.AutoTurnOffPhoneScreen };
+            AppSettings current = Snapshot.Value;
+            AppSettings value = current with { AutoTurnOffPhoneScreen = !current.AutoTurnOffPhoneScreen };
             await WriteAtomicAsync(value, cancellationToken).ConfigureAwait(false);
             Publish(new(value, SettingsReasonCodes.Saved, "设置已安全保存", true));
         }
@@ -248,8 +288,9 @@ public sealed class JsonAppSettingsService : IAppSettingsService, IAsyncDisposab
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            AppSettings restored = AppSettingsPolicy.Normalize(SettingsChoiceRollback.Restore(Snapshot.Value, attempted, previous));
-            if (restored == Snapshot.Value) { return restored; }
+            AppSettings current = Snapshot.Value;
+            AppSettings restored = AppSettingsPolicy.Normalize(SettingsChoiceRollback.Restore(current, attempted, previous));
+            if (restored == current) { return restored; }
             await WriteAtomicAsync(restored, token).ConfigureAwait(false);
             Publish(new(restored, SettingsReasonCodes.FieldsRestored, "已恢复本次修改的设置字段", true));
             return restored;
@@ -444,7 +485,7 @@ public sealed class JsonAppSettingsService : IAppSettingsService, IAsyncDisposab
         bool PlayspaceInertiaEnabled = false,
         bool PlayspaceButtonResetDisabled = false,
         bool VrcPhotoSyncEnabled = false,
-        string VideoUploadMode = "auto")
+        string VideoUploadMode = "auto", ControllerKeyMap? ControllerKeys = null, bool UseDx12 = false, string PhoneAudioOutput = "", bool ClassicPhoneShell = false)
     {
         public AppSettings ToSettings(out bool repaired)
         {
@@ -466,7 +507,8 @@ public sealed class JsonAppSettingsService : IAppSettingsService, IAsyncDisposab
                 AutoTurnOffPhoneScreen,
                 LaunchWithSteamVr ?? false,
                 MinimizeAfterOverlayOpened,
-                PlayspaceFlingStrength, PlayspaceGravity, PlayspaceFriction, PlayspaceResetAllOffsets, PicoMicrophoneKeeperEnabled, PlayspaceMultiplier, PlayspaceInertiaEnabled, PlayspaceButtonResetDisabled, VrcPhotoSyncEnabled, VideoUploadMode is "auto" or "staging" or "direct" ? VideoUploadMode : "auto");
+                PlayspaceFlingStrength, PlayspaceGravity, PlayspaceFriction, PlayspaceResetAllOffsets, PicoMicrophoneKeeperEnabled, PlayspaceMultiplier, PlayspaceInertiaEnabled, PlayspaceButtonResetDisabled, VrcPhotoSyncEnabled, VideoUploadMode is "auto" or "staging" or "direct" ? VideoUploadMode : "auto", UseDx12, PhoneAudioOutput ?? "", ClassicPhoneShell)
+            { ControllerKeys = ControllerKeys?.Normalize() ?? ControllerKeyMap.Default };
         }
 
         public static SettingsDocument FromSettings(AppSettings settings, bool startupKnown) => new(
@@ -483,6 +525,6 @@ public sealed class JsonAppSettingsService : IAppSettingsService, IAsyncDisposab
             startupKnown ? settings.LaunchWithSteamVr : null,
             settings.MinimizeAfterOverlayOpened,
             settings.PlayspaceFlingStrength, settings.PlayspaceGravity,
-            settings.PlayspaceFriction, settings.PlayspaceResetAllOffsets, settings.PicoMicrophoneKeeperEnabled, settings.PlayspaceMultiplier, settings.PlayspaceInertiaEnabled, settings.PlayspaceButtonResetDisabled, settings.VrcPhotoSyncEnabled, settings.VideoUploadMode);
+            settings.PlayspaceFriction, settings.PlayspaceResetAllOffsets, settings.PicoMicrophoneKeeperEnabled, settings.PlayspaceMultiplier, settings.PlayspaceInertiaEnabled, settings.PlayspaceButtonResetDisabled, settings.VrcPhotoSyncEnabled, settings.VideoUploadMode, settings.ControllerKeys, settings.UseDx12, settings.PhoneAudioOutput, settings.ClassicPhoneShell);
     }
 }

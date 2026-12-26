@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace VRPhoneScreenOverlay.SteamVR;
 
@@ -37,31 +38,31 @@ public static class OpenVrBindingGuide
             Choices.FirstOrDefault(choice => choice.Key == selectionKey)?.ControllerType ?? selectionKey;
 
     public static ValueTask<ControllerBindingGuide> ReadAsync(string controllerType, CancellationToken cancellationToken) =>
-        ReadAsync(controllerType, OpenVrControllerPreferences.Load(),
+        ReadAsync(controllerType,
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "steamvr", "input"),
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VRPhoneScreenOverlay", "steamvr", "user-bindings"),
             Path.GetDirectoryName(OpenVrBuiltInBindings.EnsureSourceFiles(OpenVrBuiltInBindings.SourceDirectory))!, cancellationToken);
 
-    internal static async ValueTask<ControllerBindingGuide> ReadAsync(string controllerType, OpenVrControllerHand hand,
+    internal static async ValueTask<ControllerBindingGuide> ReadAsync(string controllerType,
         string savedDirectory, string cachedDirectory, string packagedDirectory, CancellationToken cancellationToken)
     {
         controllerType = ResolveControllerType(controllerType);
         if (controllerType == GenericKey)
         {
-            return await ReadDefaultAsync(GenericKey, hand, cancellationToken).ConfigureAwait(false);
+            return await ReadPackagedAsync(GenericKey, cancellationToken).ConfigureAwait(false);
         }
         if (controllerType.Length == 0) { controllerType = "pico_controller"; }
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
             OpenVrBindingProfileStore store = new(Path.Combine(packagedDirectory, "action_manifest.json"),
-                savedDirectory, Path.GetDirectoryName(cachedDirectory)!, hand);
+                savedDirectory, Path.GetDirectoryName(cachedDirectory)!);
             IReadOnlyList<OpenVrSelectedBindingProfile> profiles = store.ResolveProfiles(cachedDirectory);
             OpenVrSelectedBindingProfile? selected = profiles.FirstOrDefault(profile => profile.ControllerType == controllerType);
             if (selected is not null)
             {
                 string json = await File.ReadAllTextAsync(selected.Path, cancellationToken).ConfigureAwait(false);
-                return ParseDefault(selected.ControllerType, OpenVrBindingProfileStore.PrepareGuideJson(json, hand)) with
+                return ParseDefault(selected.ControllerType, OpenVrBindingProfileStore.PrepareGuideBinding(json)) with
                 {
                     Source = selected.Source switch
                     {
@@ -76,18 +77,21 @@ public static class OpenVrBindingGuide
         {
             return new(controllerType, "绑定读取失败", "暂时无法确认绑定来源，请刷新重试", []);
         }
-        return await ReadDefaultAsync(controllerType.Length == 0 ? "pico_controller" : controllerType,
-            hand, cancellationToken, packagedDirectory).ConfigureAwait(false);
+        return await ReadPackagedAsync(controllerType, cancellationToken, packagedDirectory).ConfigureAwait(false);
     }
     // Snapshots use only packaged data, never the user's saved files or SteamVR.
-    public static async ValueTask<ControllerBindingGuide> ReadDefaultAsync(string controllerType, OpenVrControllerHand hand,
+    public static ValueTask<ControllerBindingGuide> ReadDefaultAsync(string controllerType, OpenVrControllerHand hand,
+        CancellationToken cancellationToken, string? packagedDirectory = null) =>
+        ReadPackagedAsync(controllerType, cancellationToken, packagedDirectory);
+
+    private static async ValueTask<ControllerBindingGuide> ReadPackagedAsync(string controllerType,
         CancellationToken cancellationToken, string? packagedDirectory = null)
     {
         controllerType = ResolveControllerType(controllerType);
         if (controllerType == GenericKey)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return ParseDefault(GenericKey, OpenVrBindingProfileStore.PrepareGuideJson(OpenVrGenericBinding.Create(GenericKey), hand))
+            return ParseDefault(GenericKey, OpenVrBindingProfileStore.PrepareGuideBinding(OpenVrGenericBinding.Create(GenericKey)))
                 with
             { Source = "通用默认绑定", SelectionKey = GenericKey };
         }
@@ -97,7 +101,7 @@ public static class OpenVrBindingGuide
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 return OpenVrBuiltInBindings.Bindings.TryGetValue(controllerType, out string? compiled)
-                    ? ParseDefault(controllerType, OpenVrBindingProfileStore.PrepareGuideJson(compiled, hand))
+                    ? ParseDefault(controllerType, OpenVrBindingProfileStore.PrepareGuideBinding(compiled))
                     : new(controllerType, "默认绑定", "此型号没有内置默认说明", []);
             }
             string directory = packagedDirectory;
@@ -112,7 +116,7 @@ public static class OpenVrBindingGuide
                     throw new InvalidDataException("Invalid packaged binding path.");
                 }
                 string json = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
-                return ParseDefault(controllerType, OpenVrBindingProfileStore.PrepareGuideJson(json, hand));
+                return ParseDefault(controllerType, OpenVrBindingProfileStore.PrepareGuideBinding(json));
             }
             return new(controllerType, "默认绑定", "此型号没有随包默认说明", []);
         }
@@ -122,32 +126,35 @@ public static class OpenVrBindingGuide
         }
     }
 
-    internal static ControllerBindingGuide ParseDefault(string controllerType, string json)
+    internal static ControllerBindingGuide ParseDefault(string controllerType, JsonNode? binding)
     {
-        using JsonDocument document = JsonDocument.Parse(json);
+        static JsonObject AsObject(JsonNode? value) => value as JsonObject ?? throw new InvalidOperationException("Expected a binding object.");
+        static JsonNode? Required(JsonNode? parent, string name) => AsObject(parent).TryGetPropertyValue(name, out JsonNode? value)
+            ? value : throw new KeyNotFoundException();
+
         List<ControllerBindingEntry> entries = [];
-        foreach (JsonProperty actionSet in document.RootElement.GetProperty("bindings").EnumerateObject())
+        foreach ((string name, JsonNode? actionSet) in AsObject(Required(binding, "bindings")))
         {
-            if (actionSet.Name is not "/actions/main" and not "/actions/phonerecall" ||
-                !actionSet.Value.TryGetProperty("sources", out JsonElement sources)) { continue; }
-            foreach (JsonElement source in sources.EnumerateArray())
+            if (name is not "/actions/main" and not "/actions/phonerecall" ||
+                !AsObject(actionSet).TryGetPropertyValue("sources", out JsonNode? sources)) { continue; }
+            foreach (JsonNode? source in sources as JsonArray ?? throw new InvalidOperationException("Expected binding sources."))
             {
-                string path = source.GetProperty("path").GetString()!;
-                foreach (JsonProperty input in source.GetProperty("inputs").EnumerateObject())
+                string path = (Required(source, "path")?.GetValue<string>())!;
+                foreach ((string slot, JsonNode? input) in AsObject(Required(source, "inputs")))
                 {
-                    string action = input.Value.GetProperty("output").GetString()!;
+                    string action = (Required(input, "output")?.GetValue<string>())!;
                     string? label = ActionLabel(action);
                     if (label is null) { continue; }
                     entries.Add(new(label, path.Contains("/left/", StringComparison.Ordinal) ? "/user/hand/left" : "/user/hand/right",
                         path[(path.LastIndexOf("/input/", StringComparison.Ordinal) + 6)..],
-                        source.GetProperty("mode").GetString()!, input.Name));
+                        (Required(source, "mode")?.GetValue<string>())!, slot));
                 }
             }
         }
         return new(controllerType, "默认绑定", "", entries);
     }
 
-    private static string? ActionLabel(string action) => action.Split('/')[^1].ToLowerInvariant() switch
+    private static string? ActionLabel(string action) => action[(action.LastIndexOf('/') + 1)..].ToLowerInvariant() switch
     {
         "lefthandspacedrag" or "righthandspacedrag" => "空间拖拽",
         "resetoffsets" => "重置空间",

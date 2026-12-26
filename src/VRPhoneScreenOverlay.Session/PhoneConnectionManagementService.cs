@@ -18,9 +18,10 @@ public sealed class PhoneConnectionManagementService(IAndroidConnectionService p
 
     public async Task ConnectAsync(string deviceKey, CancellationToken cancellationToken)
     {
-        ManagedAndroidDevice? device = management.ManagementSnapshot.Devices.FirstOrDefault(value => value.DeviceKey == deviceKey);
+        ConnectionManagementSnapshot snapshot = management.ManagementSnapshot;
+        ManagedAndroidDevice? device = snapshot.Devices.FirstOrDefault(value => value.DeviceKey == deviceKey);
         if (device is null) { throw new AndroidConnectionException("CONNECTION_DEVICE_UNKNOWN", "设备已不在列表中，请刷新设备"); }
-        bool wireless = management.ManagementSnapshot.Method != PhoneConnectionMethod.Usb;
+        bool wireless = snapshot.Method != PhoneConnectionMethod.Usb;
         if (wireless != (device.Transport == AndroidTransport.Network))
         { throw new AndroidConnectionException("CONNECTION_METHOD_MISMATCH", "请先选择与此设备对应的 USB 或无线连接方式"); }
         if (phone.Snapshot.Devices.Any(device => device.DeviceKey == deviceKey && device.Status == AndroidDeviceStatus.Ready))

@@ -1,11 +1,12 @@
 using System.Runtime.InteropServices;
 using NAudio.Wave;
+using NAudio.CoreAudioApi;
 
 namespace VRPhoneScreenOverlay.Media;
 
 internal sealed class WasapiAudioSink(
     BufferedWaveProvider buffer,
-    WasapiPlayer player, ObservedAudioProvider observed, AudioClockRegulator? regulator = null) : IAudioSink
+    WasapiPlayer player, ObservedAudioProvider observed, AudioClockRegulator? regulator = null, MMDevice? endpointDevice = null) : IAudioSink
 {
     private readonly BufferedWaveProvider _buffer = buffer;
     private readonly WasapiPlayer _player = player;
@@ -54,7 +55,7 @@ internal sealed class WasapiAudioSink(
 
     public TimeSpan BufferedDuration => _buffer.BufferedDuration;
 
-    public static async ValueTask<WasapiAudioSink> CreateAsync(bool regulateClock = false)
+    public static async ValueTask<WasapiAudioSink> CreateAsync(bool regulateClock = false, string endpoint = "")
     {
         BufferedWaveProvider buffer = new(
             new WaveFormat(48_000, 16, 2),
@@ -63,21 +64,24 @@ internal sealed class WasapiAudioSink(
             DiscardOnBufferOverflow = true,
             ReadFully = false,
         };
-        WasapiPlayer player = await new WasapiPlayerBuilder()
-            .WithDefaultDeviceStreamRouting()
-            .WithLatency(60)
-            .WithEventSync()
-            .BuildAsync().ConfigureAwait(false);
+        using var enumerator = endpoint.Length == 0 ? null : new NAudio.CoreAudioApi.MMDeviceEnumerator();
+        var device = enumerator?.GetDevice(endpoint);
+        WasapiPlayerBuilder builder = new();
+        if (device is null) { builder.WithDefaultDeviceStreamRouting(); }
+        else { builder.WithDevice(device); }
+        WasapiPlayer? player = null;
         try
         {
+            player = await builder.WithLatency(60).WithEventSync().BuildAsync().ConfigureAwait(false);
             ObservedAudioProvider observed = new(buffer, regulateClock ? TimeSpan.FromMilliseconds(AudioClockRegulator.TargetBufferedMilliseconds) : TimeSpan.Zero);
             player.Init(observed);
             player.Play();
-            return new WasapiAudioSink(buffer, player, observed, regulateClock ? new AudioClockRegulator() : null);
+            return new WasapiAudioSink(buffer, player, observed, regulateClock ? new AudioClockRegulator() : null, device);
         }
         catch
         {
-            await player.DisposeAsync().ConfigureAwait(false);
+            try { if (player is not null) { await player.DisposeAsync().ConfigureAwait(false); } }
+            finally { device?.Dispose(); }
             throw;
         }
     }
@@ -119,6 +123,7 @@ internal sealed class WasapiAudioSink(
         }
 
         _disposed = true;
-        await _player.DisposeAsync().ConfigureAwait(false);
+        try { await _player.DisposeAsync().ConfigureAwait(false); }
+        finally { endpointDevice?.Dispose(); }
     }
 }

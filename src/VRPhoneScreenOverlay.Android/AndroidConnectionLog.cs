@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -12,6 +14,9 @@ public interface IAndroidConnectionLogSink : IAsyncDisposable
     public DiagnosticLogHealth Health => DiagnosticLogHealth.Unavailable;
 
     public bool TryWrite(AndroidConnectionLogEntry entry);
+
+    public bool TryWrite(string eventName, string reasonCode, string message, string? deviceKey) =>
+        TryWrite(new AndroidConnectionLogEntry(DateTimeOffset.UtcNow, eventName, reasonCode, message, deviceKey));
 }
 
 public sealed record AndroidConnectionLogEntry(
@@ -67,7 +72,7 @@ public sealed record AndroidScanDiagnostic(int RawDevices, int SupportedDevices,
 internal sealed class JsonLineAndroidConnectionLog : IAndroidConnectionLogSink
 {
     internal const int Capacity = 512;
-    private readonly Channel<AndroidConnectionLogEntry> _entries;
+    private readonly Channel<PendingLine> _entries;
     private readonly CancellationTokenSource _stopSource = new();
     private readonly Task _writerTask;
     private readonly Func<CancellationToken, ValueTask<Stream>>? _openStream;
@@ -84,17 +89,38 @@ internal sealed class JsonLineAndroidConnectionLog : IAndroidConnectionLogSink
     private readonly Dictionary<(string Event, string Reason), DiagnosticLogErrorSummary> _errors = [];
     private long _evictedSummaries;
     private readonly AdaptiveDiagnosticSampling _sampling = new();
-    private readonly Queue<AndroidConnectionLogEntry> _priority = new();
+    private readonly Queue<PendingLine> _priority = new();
     private long _sampledOut, _priorityDropped;
     private long _retentionFailures;
-    private readonly JsonSerializerOptions _serializerOptions = new()
+    private static readonly JsonSerializerOptions _serializerOptions = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = false,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
+    private static readonly byte[] _streamNewLine = Encoding.UTF8.GetBytes(Environment.NewLine);
     private bool _disposed;
+
+    // Both queues hand the same event to the single writer. Encoding stays off the producer thread.
+    private sealed class PendingLine(AndroidConnectionLogEntry entry)
+    {
+        private AndroidConnectionLogEntry? _entry = entry;
+        private ReadOnlyMemory<byte> _bytes;
+        public ReadOnlyMemory<byte> Encode(ReadOnlySpan<byte> newline)
+        {
+            if (_entry is { } value)
+            {
+                ArrayBufferWriter<byte> buffer = new();
+                using (Utf8JsonWriter json = new(buffer, new JsonWriterOptions { Encoder = _serializerOptions.Encoder }))
+                { JsonSerializer.Serialize(json, value, _serializerOptions); }
+                buffer.Write(newline);
+                _bytes = buffer.WrittenMemory;
+                _entry = null;
+            }
+            return _bytes;
+        }
+    }
 
     public JsonLineAndroidConnectionLog() : this(null, null) { }
 
@@ -106,7 +132,7 @@ internal sealed class JsonLineAndroidConnectionLog : IAndroidConnectionLogSink
             logDirectory,
             $"android-{DateTimeOffset.Now:yyyyMMdd}.jsonl");
         _openStream = openStream;
-        _entries = Channel.CreateBounded<AndroidConnectionLogEntry>(new BoundedChannelOptions(Capacity)
+        _entries = Channel.CreateBounded<PendingLine>(new BoundedChannelOptions(Capacity)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
@@ -149,21 +175,23 @@ internal sealed class JsonLineAndroidConnectionLog : IAndroidConnectionLogSink
         ArgumentNullException.ThrowIfNull(entry);
         if (_disposed || Volatile.Read(ref _state) == "write-failed")
         { Interlocked.Increment(ref _rejected); return false; }
+        PendingLine line;
         lock (_summaryGate)
         {
             bool error = _sampling.IsNewError(entry, IsError(entry));
             if (error) { SummarizeError(entry); }
             if (!_sampling.ShouldWrite(ref entry, error))
             { Interlocked.Increment(ref _sampledOut); return true; }
-            if (!_disposed && (error || entry.EventName is "control_metrics" or "control_connected" or
+            line = new(entry);
+            if (!_disposed && _openStream is null && (error || entry.EventName is "control_metrics" or "control_connected" or
                 "control_stopped" or "control_geometry" or "state_changed" or "video_connected" or
                 "video_stopped" or "steamvr_startup_setting"))
             {
                 if (_priority.Count == 256) { _priority.Dequeue(); Interlocked.Increment(ref _priorityDropped); }
-                _priority.Enqueue(entry);
+                _priority.Enqueue(line);
             }
         }
-        if (!_disposed && _entries.Writer.TryWrite(entry)) { Interlocked.Increment(ref _accepted); return true; }
+        if (!_disposed && _entries.Writer.TryWrite(line)) { Interlocked.Increment(ref _accepted); return true; }
         Interlocked.Increment(ref _rejected);
         return false;
     }
@@ -182,32 +210,19 @@ internal sealed class JsonLineAndroidConnectionLog : IAndroidConnectionLogSink
 
     private void SummarizeError(AndroidConnectionLogEntry entry)
     {
-        if (!IsError(entry)) { return; }
         string reason = entry.ReasonCode;
         string name = entry.EventName;
         if (name.Length > 128) { name = name[..128]; }
         if (reason.Length > 128) { reason = reason[..128]; }
-        lock (_summaryGate)
+        var key = (name, reason);
+        if (_errors.TryGetValue(key, out DiagnosticLogErrorSummary? prior))
+        { _errors[key] = prior with { Count = prior.Count + 1, LastAt = entry.Timestamp }; return; }
+        if (_errors.Count == 16)
         {
-            var key = (name, reason);
-            if (_errors.TryGetValue(key, out DiagnosticLogErrorSummary? prior))
-            { _errors[key] = prior with { Count = prior.Count + 1, LastAt = entry.Timestamp }; return; }
-            if (_errors.Count == 16)
-            {
-                _errors.Remove(_errors.MinBy(pair => pair.Value.LastAt).Key);
-                _evictedSummaries++;
-            }
-            _errors[key] = new(name, reason, 1, entry.Timestamp, entry.Timestamp);
+            _errors.Remove(_errors.MinBy(pair => pair.Value.LastAt).Key);
+            _evictedSummaries++;
         }
-    }
-
-    private async ValueTask<Stream> OpenStreamAsync(CancellationToken token)
-    {
-        if (_openStream is not null) { return await _openStream(token).ConfigureAwait(false); }
-        token.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(Path.GetDirectoryName(CurrentLogPath!)!);
-        return new FileStream(CurrentLogPath!, FileMode.Append, FileAccess.Write,
-            FileShare.ReadWrite, 16 * 1024, FileOptions.Asynchronous);
+        _errors[key] = new(name, reason, 1, entry.Timestamp, entry.Timestamp);
     }
 
     public async ValueTask DisposeAsync()
@@ -226,7 +241,6 @@ internal sealed class JsonLineAndroidConnectionLog : IAndroidConnectionLogSink
         catch (TimeoutException)
         {
             Volatile.Write(ref _state, "shutdown-timeout");
-            await _stopSource.CancelAsync().ConfigureAwait(false);
         }
         finally
         {
@@ -244,28 +258,20 @@ internal sealed class JsonLineAndroidConnectionLog : IAndroidConnectionLogSink
                 await WriteBoundedFilesAsync(cancellationToken).ConfigureAwait(false);
                 return;
             }
-            await using Stream stream = await OpenStreamAsync(cancellationToken).ConfigureAwait(false);
-            await using StreamWriter writer = new(stream);
+            await using Stream stream = await _openStream(cancellationToken).ConfigureAwait(false);
             Volatile.Write(ref _state, "writing");
             while (await _entries.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 int batch = 0;
-                while (batch < 64 && _entries.Reader.TryRead(out AndroidConnectionLogEntry? entry))
+                while (batch < 64 && _entries.Reader.TryRead(out PendingLine? entry))
                 {
-                    if (entry is null)
-                    {
-                        continue;
-                    }
-
-                    string line = JsonSerializer.Serialize(entry, _serializerOptions);
-                    await writer.WriteLineAsync(line.AsMemory(), cancellationToken)
-                        .ConfigureAwait(false);
+                    await stream.WriteAsync(entry.Encode(_streamNewLine), cancellationToken).ConfigureAwait(false);
                     batch++;
                 }
 
                 if (batch > 0)
                 {
-                    await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
                     Interlocked.Add(ref _flushed, batch);
                     Interlocked.Exchange(ref _lastFlushTicks, DateTimeOffset.UtcNow.Ticks);
                 }
@@ -291,16 +297,16 @@ internal sealed class JsonLineAndroidConnectionLog : IAndroidConnectionLogSink
         Volatile.Write(ref _state, "writing");
         while (await _entries.Reader.WaitToReadAsync(token).ConfigureAwait(false))
         {
-            List<string> batch = [];
-            while (batch.Count < 64 && _entries.Reader.TryRead(out AndroidConnectionLogEntry? entry))
-            { batch.Add(JsonSerializer.Serialize(entry, _serializerOptions)); }
-            List<string> events = [];
+            List<ReadOnlyMemory<byte>> batch = [];
+            while (batch.Count < 64 && _entries.Reader.TryRead(out PendingLine? entry))
+            { batch.Add(entry.Encode("\n"u8)); }
+            PendingLine[] events;
             lock (_summaryGate)
             {
-                while (_priority.TryDequeue(out AndroidConnectionLogEntry? entry))
-                { events.Add(JsonSerializer.Serialize(entry, _serializerOptions)); }
+                events = _priority.ToArray();
+                _priority.Clear();
             }
-            await priority.AppendAsync(events, token).ConfigureAwait(false);
+            await priority.AppendAsync(Array.ConvertAll(events, line => line.Encode("\n"u8)), token).ConfigureAwait(false);
             await normal.AppendAsync(batch, token).ConfigureAwait(false);
             Interlocked.Exchange(ref _retentionFailures, normal.CleanupFailures + priority.CleanupFailures);
             Interlocked.Add(ref _flushed, batch.Count);

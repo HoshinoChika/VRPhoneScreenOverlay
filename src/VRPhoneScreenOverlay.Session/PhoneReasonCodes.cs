@@ -28,6 +28,9 @@ public static class PhoneReasonCodes
 
     /// <summary><c>PHONE_CONTROL_READY</c></summary>
     public const string ControlReady = "PHONE_CONTROL_READY";
+    public const string ControlReconnecting = "PHONE_CONTROL_RECONNECTING";
+    public const string ControlRecoveryExhausted = "PHONE_CONTROL_RECOVERY_EXHAUSTED";
+    public const string ControlRecoveryUnavailable = "PHONE_CONTROL_RECOVERY_UNAVAILABLE";
 
     /// <summary><c>PHONE_CONTROL_SEND_FAILED</c></summary>
     public const string ControlSendFailed = "PHONE_CONTROL_SEND_FAILED";
@@ -64,6 +67,9 @@ public static class PhoneReasonCodes
 
     /// <summary><c>PHONE_MEDIA_RUNNING</c></summary>
     public const string MediaRunning = "PHONE_MEDIA_RUNNING";
+    public const string MediaVideoEnded = "PHONE_MEDIA_VIDEO_ENDED";
+    public const string MediaDeferredResumeFailed = "PHONE_MEDIA_DEFERRED_RESUME_FAILED";
+    public const string MediaResumeAudioUnavailable = "PHONE_MEDIA_RESUME_AUDIO_UNAVAILABLE";
 
     /// <summary><c>PHONE_MEDIA_SCREEN_RESTART_FAILED</c></summary>
     public const string MediaScreenRestartFailed = "PHONE_MEDIA_SCREEN_RESTART_FAILED";

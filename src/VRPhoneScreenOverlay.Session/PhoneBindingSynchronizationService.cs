@@ -23,6 +23,11 @@ public sealed class PhoneBindingSynchronizationService : IAsyncDisposable
     private readonly Dictionary<string, DateTimeOffset> _reportedRetention = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _operation = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
+    private readonly string? _installedLayoutMarker;
+    private string? _physicalLayoutMarker;
+    private bool _hardwareDefaultsAwaitingMarker;
+    private long _nextActivation;
+    private int _activationAttempts;
     private Task? _worker;
     // One pending latest-content slot; polling never queues operations behind a reset.
     private string? _pending;
@@ -33,12 +38,24 @@ public sealed class PhoneBindingSynchronizationService : IAsyncDisposable
     private BindingSynchronizationSnapshot _snapshot = new(BindingSynchronizationState.Waiting, "BINDING_SYNC_WAITING", "等待绑定修改");
 
     public PhoneBindingSynchronizationService(Func<bool> ready, Action<BindingSnapshotRetentionDiagnostic>? retentionObserver = null) : this(new OpenVrSavedBindingPreparation(), new OpenVrLiveBindingApplication(),
-        new PhoneBindingDefaultsService(), ready, () => OpenVrBindingRecovery.DiagnosticSnapshot.Revision, retentionObserver)
+        new PhoneBindingDefaultsService(), ready, () => OpenVrBindingRecovery.DiagnosticSnapshot.Revision, retentionObserver,
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "VRPhoneScreenOverlay", "steamvr", "physical-keys-v1.applied"))
     { }
 
     internal PhoneBindingSynchronizationService(ISavedBindingPreparation saved, IBindingLiveApplication live, PhoneBindingDefaultsService defaults,
-        Func<bool> ready, Func<string?> accepted, Action<BindingSnapshotRetentionDiagnostic>? retentionObserver = null)
-    { _saved = saved; _live = live; _defaults = defaults; _ready = ready; _accepted = accepted; _retentionObserver = retentionObserver; }
+        Func<bool> ready, Func<string?> accepted, Action<BindingSnapshotRetentionDiagnostic>? retentionObserver = null,
+        string? installedLayoutMarker = null)
+    {
+        _saved = saved;
+        _live = live;
+        _defaults = defaults;
+        _ready = ready;
+        _accepted = accepted;
+        _retentionObserver = retentionObserver;
+        _installedLayoutMarker = installedLayoutMarker;
+        if (!File.Exists(installedLayoutMarker)) { _physicalLayoutMarker = installedLayoutMarker; }
+    }
 
     public BindingSynchronizationSnapshot Snapshot => Volatile.Read(ref _snapshot);
     public IReadOnlyList<BindingSnapshotRetentionDiagnostic> SnapshotRetention =>
@@ -70,10 +87,28 @@ public sealed class PhoneBindingSynchronizationService : IAsyncDisposable
 
     internal async Task PollAsync(CancellationToken token)
     {
-        if (!_ready() || !await _operation.WaitAsync(0, token).ConfigureAwait(false)) { return; }
+        if (!_ready()) { _activationAttempts = 0; _nextActivation = 0; return; }
+        if (!await _operation.WaitAsync(0, token).ConfigureAwait(false)) { return; }
         try
         {
-            if (Interlocked.Exchange(ref _retryRequested, 0) != 0) { _failed = null; _pending = null; }
+            if (Interlocked.Exchange(ref _retryRequested, 0) != 0) { _failed = null; _pending = null; _activationAttempts = 0; _nextActivation = 0; }
+            if (_physicalLayoutMarker is not null)
+            {
+                if (_activationAttempts >= 3 || Environment.TickCount64 < _nextActivation) { return; }
+                _activationAttempts++;
+                _nextActivation = Environment.TickCount64 + 15000;
+                try
+                {
+                    await ApplyHardwareDefaultsAsync(null, null, token).ConfigureAwait(false);
+                    Publish(BindingSynchronizationState.Applied, "BINDING_PHYSICAL_KEYS_READY", "默认硬件绑定已生效");
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                catch (Exception)
+                {
+                    Publish(BindingSynchronizationState.Failed, "BINDING_PHYSICAL_KEYS_PENDING", "等待 SteamVR 应用默认硬件绑定");
+                }
+                return;
+            }
             string revision = _saved.ReadRevision();
             if (revision == (_applied ?? _accepted())) { _pending = null; _failed = null; return; }
             if (_pending != revision)
@@ -156,13 +191,41 @@ public sealed class PhoneBindingSynchronizationService : IAsyncDisposable
         await _operation.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            _hardwareDefaultsAwaitingMarker = false;
+            if (!_ready() && _installedLayoutMarker is { } marker)
+            {
+                if (File.Exists(marker)) { File.Delete(marker); }
+                _physicalLayoutMarker = marker;
+                _activationAttempts = 0;
+                _nextActivation = 0;
+                Publish(BindingSynchronizationState.Saved, "BINDING_DEFAULTS_PENDING", "默认硬件绑定将在 SteamVR 就绪时应用");
+                return;
+            }
+            await ApplyHardwareDefaultsAsync(controller, selectedKey, token).ConfigureAwait(false);
+            Publish(BindingSynchronizationState.Applied, "BINDING_DEFAULTS_APPLIED", "默认硬件绑定已生效");
+        }
+        finally { ReportRetention(); _operation.Release(); }
+    }
+
+    private async Task ApplyHardwareDefaultsAsync(ControllerDiscoverySnapshot? controller, string? selectedKey, CancellationToken token)
+    {
+        if (!_hardwareDefaultsAwaitingMarker)
+        {
             await _defaults.RestoreAsync(controller, selectedKey, token).ConfigureAwait(false);
+            // The live transaction acknowledges its own revision. An editor save after its
+            // commit must still be observed by the next poll.
             _applied = null;
             _pending = null;
             _failed = null;
-            Publish(BindingSynchronizationState.Applied, "BINDING_DEFAULTS_APPLIED", "默认绑定已生效");
+            _hardwareDefaultsAwaitingMarker = _physicalLayoutMarker is not null;
         }
-        finally { ReportRetention(); _operation.Release(); }
+        if (_physicalLayoutMarker is not { } marker) { return; }
+        // Retry a failed marker write without replaying the committed hardware reset.
+        Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+        await File.WriteAllTextAsync(marker + ".new", "1", token).ConfigureAwait(false);
+        File.Move(marker + ".new", marker, true);
+        _physicalLayoutMarker = null;
+        _hardwareDefaultsAwaitingMarker = false;
     }
 
     private void ReportRetention()

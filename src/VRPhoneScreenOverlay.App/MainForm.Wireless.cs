@@ -14,14 +14,14 @@ internal sealed partial class MainForm
     private bool _switchingWireless;
     private bool _updatingConnectionMethod;
     private bool _changingConnectionMethod;
-    private readonly PhoneConnectionManagementService? _connectionManagement;
+    private readonly PhoneConnectionManagementService _connectionManagement;
     private ListBox _historyDeviceList = null!;
     private bool _openingDeviceManager;
     private bool _qrPausedForDevice;
 
     private void TryStartAutomaticQr()
     {
-        if (IsDisposed || Disposing || _formLifetime.IsCancellationRequested || !_wirelessView.Visible ||
+        if (_wirelessView.PlatformChanging || _phone.Preferences.Enabled || IsDisposed || Disposing || _formLifetime.IsCancellationRequested || !_wirelessView.Visible ||
             _wirelessView.Method != WirelessPairingMethod.Scan || _wirelessView.DeviceManagerHost.Visible ||
             _wirelessOperation is not null || _operationInProgress || _changingConnectionMethod || _openingDeviceManager || _qrPausedForDevice) { return; }
         OnWirelessOperationClicked(_wirelessView, EventArgs.Empty);
@@ -29,7 +29,7 @@ internal sealed partial class MainForm
 
     private async void OnConnectionMethodChanged(object? sender, EventArgs eventArgs)
     {
-        if (_updatingConnectionMethod || _changingConnectionMethod || _operationInProgress || _connectionManagement is null) { return; }
+        if (_wirelessView.PlatformChanging || _updatingConnectionMethod || _changingConnectionMethod || _operationInProgress) { return; }
         PhoneConnectionMethod requestedMethod = (PhoneConnectionMethod)(int)_wirelessView.Method;
         _changingConnectionMethod = true;
         try
@@ -37,11 +37,11 @@ internal sealed partial class MainForm
             _wirelessView.SetManagementBusy(true);
             _wirelessOperation?.Cancel();
             if (_wirelessCompletion is { } completion) { await completion.Task; }
+            if (_wirelessView.PlatformChanging) { return; }
             _wirelessView.ShowQr(null);
             _wirelessView.HideDeviceManager();
             await RunUiOperationAsync(requestedMethod == PhoneConnectionMethod.Usb ? "正在扫描 USB 设备…" : "正在扫描无线设备…",
                 cancellationToken => _connectionManagement.ChangeMethodAsync(requestedMethod, cancellationToken)).ConfigureAwait(true);
-            if (!IsDisposed && !Disposing) { UpdatePhoneView(_phone.Snapshot); }
         }
         catch (Exception)
         {
@@ -64,9 +64,7 @@ internal sealed partial class MainForm
 
     private async Task SaveDeviceDraftAsync(DevicePreferenceDraft draft, CancellationToken token)
     {
-        if (_phone is not IAndroidConnectionManagementService management)
-        { throw new AndroidConnectionException("CONNECTION_PREFERENCES_UNAVAILABLE", "当前服务不支持设备配置保存"); }
-        await management.SaveDevicePreferencesAsync(draft.DeviceKey, draft.CustomName, draft.AutoConnect, token);
+        await _phone.SaveDevicePreferencesAsync(draft.DeviceKey, draft.CustomName, draft.AutoConnect, token);
         if (!IsDisposed && !Disposing)
         {
             UpdatePhoneView(_phone.Snapshot);
@@ -75,7 +73,7 @@ internal sealed partial class MainForm
     }
     private async void OnManagedDeviceConnect(object? sender, EventArgs eventArgs)
     {
-        if (_connectionManagement is null || !CanSelectPhoneDevice || _wirelessView.DeviceManager.DeviceKey is not { } key) { return; }
+        if (!CanSelectPhoneDevice || _wirelessView.DeviceManager.DeviceKey is not { } key) { return; }
         if (!_wirelessView.DeviceManager.TryGetDraft(out DevicePreferenceDraft? draft) || draft is null) { return; }
         bool connected = false;
         await RunUiOperationAsync("正在安全连接设备…", async token =>
@@ -90,7 +88,7 @@ internal sealed partial class MainForm
 
     private async void OnManagedDeviceForget(object? sender, EventArgs eventArgs)
     {
-        if (_connectionManagement is null || !CanSelectPhoneDevice || _wirelessView.DeviceManager.DeviceKey is not { } key) { return; }
+        if (!CanSelectPhoneDevice || _wirelessView.DeviceManager.DeviceKey is not { } key) { return; }
         bool forgotten = false;
         await RunUiOperationAsync("正在忘记设备…", async token =>
         { await _connectionManagement.ForgetAsync(key, token); forgotten = true; }, resultTarget: _wirelessView.DeviceManager.Status).ConfigureAwait(true);
@@ -105,12 +103,16 @@ internal sealed partial class MainForm
     private bool CanChangePhoneTransport => !_operationInProgress && _wirelessOperation is null &&
         _phoneOverlay.Snapshot.State is PhoneOverlayState.Stopped or PhoneOverlayState.Faulted;
 
-    private bool CanSelectPhoneDevice => !_operationInProgress && (_wirelessOperation is null || _qrWaiting) && !_switchingWireless && !_changingConnectionMethod;
+    private bool CanSelectPhoneDevice => !_wirelessView.PlatformChanging && !_operationInProgress && (_wirelessOperation is null || _qrWaiting) && !_switchingWireless && !_changingConnectionMethod;
 
     private async void OnWirelessOperationClicked(object? sender, EventArgs eventArgs)
     {
-        if (_operationInProgress || _wirelessView.Method == WirelessPairingMethod.Usb ||
+        if (_wirelessView.PlatformChanging || _operationInProgress || _wirelessView.Method == WirelessPairingMethod.Usb ||
             _switchingWireless || (_wirelessOperation is not null && !_qrWaiting)) { return; }
+        WirelessPairingMethod operationMethod = _wirelessView.Method;
+        bool pageHidden = false;
+        using CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(_formLifetime.Token);
+        using var pageHide = new ControlHideSubscription(_wirelessView, () => { pageHidden = true; cancellation.Cancel(); });
         _switchingWireless = true;
         try
         {
@@ -122,20 +124,17 @@ internal sealed partial class MainForm
         }
         catch (Exception)
         {
-            if (!IsDisposed && !Disposing) { _wirelessView.Status.Text = "配对方式切换失败，请重试"; }
+            if (!pageHidden && !IsDisposed && !Disposing) { _wirelessView.Status.Text = "配对方式切换失败，请重试"; }
             return;
         }
         finally { _switchingWireless = false; }
-        if (IsDisposed || Disposing || _formLifetime.IsCancellationRequested) { return; }
+        // A new visit may have requested scanning while the previous transaction was draining.
+        if (pageHidden) { TryStartAutomaticQr(); return; }
+        if (cancellation.IsCancellationRequested || !_wirelessView.Visible || _wirelessView.Method != operationMethod ||
+            _wirelessView.PlatformChanging || _phone.Preferences.Enabled || IsDisposed || Disposing) { return; }
         _wirelessCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        WirelessPairingMethod operationMethod = _wirelessView.Method;
         try
         {
-            if (_phone is not IAndroidWirelessConnectionService wireless)
-            {
-                _wirelessView.Status.Text = "当前无法使用无线配对，请尝试 USB 连接";
-                return;
-            }
             WirelessAdbOperation operation = ReferenceEquals(sender, _wirelessView)
                 ? WirelessAdbOperation.PairQr : (ReferenceEquals(sender, _wirelessView.PairButton) || ReferenceEquals(sender, _wirelessView.AutoPairButton))
                 ? WirelessAdbOperation.Pair
@@ -157,7 +156,6 @@ internal sealed partial class MainForm
             string code = _wirelessView.PairingCode;
             _wirelessView.ClearPairingCode();
             _wirelessView.ShowQr(null);
-            using CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(_formLifetime.Token);
             _wirelessOperation = cancellation;
             _wirelessView.SetBusy(true);
             _wirelessView.CancelButton.Text = operation is WirelessAdbOperation.Pair or WirelessAdbOperation.PairQr ? "取消配对" : "取消连接";
@@ -168,29 +166,31 @@ internal sealed partial class MainForm
             _wirelessView.Status.Text = _qrWaiting ? "等待扫码" : operation == WirelessAdbOperation.Pair
                 ? "正在配对…" : "正在连接…";
             AndroidOperationResult result = operation == WirelessAdbOperation.PairQr
-                ? await WirelessQrPairingFlow.RunContinuousAsync(wireless, (qr, refreshed) =>
+                ? await WirelessQrPairingFlow.RunContinuousAsync(_phone, (qr, refreshed) =>
                 {
                     _wirelessView.ShowQr(qr.Payload);
                     if (refreshed) { _wirelessView.Status.Text = "等待扫码"; }
                 }, () => !IsDisposed && !Disposing && _wirelessView.Visible &&
                     _wirelessView.Method == WirelessPairingMethod.Scan && !_qrPausedForDevice,
                     result => { _wirelessView.Status.Text = UserFacingErrorMessages.FromReason(result.ReasonCode, result.Message); }, cancellation.Token)
-                : await wireless.ExecuteWirelessAsync(operation, endpoint, code, cancellation.Token);
-            if (IsDisposed || Disposing || _wirelessView.Method != operationMethod) { return; }
+                : await _phone.ExecuteWirelessAsync(operation, endpoint, code, cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
+            if (IsDisposed || Disposing || !_wirelessView.Visible || _wirelessView.Method != operationMethod) { return; }
             _wirelessView.ShowManualFallback(!result.Succeeded || result.ReasonCode == "WIRELESS_PAIRED");
             _wirelessView.Status.Text = result.Succeeded ? result.ReasonCode == "WIRELESS_PAIRED"
-                ? "已配对，尚未连接；请刷新设备或改用手动连接" : result.ReasonCode == "WIRELESS_CONNECTED" ? "配对成功，请在下方连接此设备"
+                ? operationMethod == WirelessPairingMethod.Manual ? "已配对，请填写无线调试主页的连接地址并点击连接" : "已配对，尚未连接；请刷新设备或改用手动连接"
+                : result.ReasonCode == "WIRELESS_CONNECTED" ? "配对成功，请在下方连接此设备"
                 : operation == WirelessAdbOperation.Disconnect ? "已断开" : "已连接"
                 : UserFacingErrorMessages.FromReason(result.ReasonCode, result.Message);
             _wirelessView.Status.ForeColor = result.Succeeded ? UiPalette.Success : UiPalette.Warning;
         }
         catch (OperationCanceledException)
         {
-            if (!IsDisposed && !Disposing && _wirelessView.Method == operationMethod) { _wirelessView.Status.Text = "无线连接操作已取消"; }
+            if (!pageHidden && !IsDisposed && !Disposing && _wirelessView.Visible && _wirelessView.Method == operationMethod) { _wirelessView.Status.Text = "无线连接操作已取消"; }
         }
         catch (Exception)
         {
-            if (!IsDisposed && !Disposing)
+            if (!pageHidden && !IsDisposed && !Disposing && _wirelessView.Visible && _wirelessView.Method == operationMethod)
             {
                 _wirelessView.Status.Text = "无线连接暂不可用，请刷新后重试";
                 _wirelessView.Status.ForeColor = UiPalette.Danger;
@@ -207,6 +207,7 @@ internal sealed partial class MainForm
                 _wirelessView.SetBusy(false);
                 _refreshButton.Enabled = !_operationInProgress;
                 UpdatePhoneOverlayButton();
+                if (pageHidden) { TryStartAutomaticQr(); }
             }
         }
     }

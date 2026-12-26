@@ -42,6 +42,9 @@ internal sealed class MediaFoundationH264Decoder : IH264VideoDecoder
 
     public event EventHandler? OutputAvailable;
     public long ReplacedOutputFrames => Interlocked.Read(ref _replacedOutput);
+    private long _processingOutputAt;
+    public bool OutputOverdue => Volatile.Read(ref _processingOutputAt) is long started && started != 0 &&
+        Stopwatch.GetElapsedTime(started) >= TimeSpan.FromSeconds(2);
     public string DiagnosticState => $"async={_asynchronous}; inputEvents={_asyncFlow?.InputEvents ?? 0}; inputConsumed={_asyncFlow?.InputConsumed ?? 0}; outputEvents={Interlocked.Read(ref _outputEvents)}; replaced={ReplacedOutputFrames}";
 
     public MediaFoundationH264Decoder(
@@ -259,29 +262,10 @@ internal sealed class MediaFoundationH264Decoder : IH264VideoDecoder
 
         try
         {
-            DecodedVideoFrame? newestFrame = DrainOutput(token);
-            try
-            {
-                using IMFSample inputSample = CreateInputSample(
-                    annexBPayload,
-                    presentationTimeMicroseconds,
-                    keyFrame);
-                _transform.ProcessInput(_inputStreamId, inputSample, 0);
-                DecodedVideoFrame? decodedAfterInput = DrainOutput(token);
-                if (decodedAfterInput is not null)
-                {
-                    newestFrame?.Dispose();
-                    newestFrame = decodedAfterInput;
-                }
-
-                DecodedVideoFrame? result = newestFrame;
-                newestFrame = null;
-                return result;
-            }
-            finally
-            {
-                newestFrame?.Dispose();
-            }
+            // Each synchronous input is drained to MF_E_TRANSFORM_NEED_MORE_INPUT.
+            using IMFSample inputSample = CreateInputSample(annexBPayload, presentationTimeMicroseconds, keyFrame);
+            _transform.ProcessInput(_inputStreamId, inputSample, 0);
+            return DrainOutput(token);
         }
         catch (Exception exception) when (exception is SharpGenException or COMException)
         {
@@ -645,11 +629,10 @@ internal sealed class MediaFoundationH264Decoder : IH264VideoDecoder
                 output.Sample = suppliedSample;
             }
 
-            Result result = _transform.ProcessOutput(
-                ProcessOutputFlags.None,
-                1,
-                ref output,
-                out _);
+            Result result;
+            Volatile.Write(ref _processingOutputAt, Stopwatch.GetTimestamp());
+            try { result = _transform.ProcessOutput(ProcessOutputFlags.None, 1, ref output, out _); }
+            finally { Volatile.Write(ref _processingOutputAt, 0); }
             if (result == ResultCode.TransformNeedMoreInput)
             {
                 needsMoreInput = true;

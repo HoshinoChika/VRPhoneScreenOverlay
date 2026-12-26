@@ -1,3 +1,5 @@
+using VRPhoneScreenOverlay.Contracts;
+
 namespace VRPhoneScreenOverlay.Settings;
 
 public enum ControllerHandPreference
@@ -34,8 +36,13 @@ public sealed record AppSettings(
     bool PlayspaceInertiaEnabled = false,
     bool PlayspaceButtonResetDisabled = false,
     bool VrcPhotoSyncEnabled = false,
-    string VideoUploadMode = "auto")
+    string VideoUploadMode = "auto",
+    bool UseDx12 = false,
+    string PhoneAudioOutput = "",
+    bool ClassicPhoneShell = false)
 {
+    public ControllerKeyMap ControllerKeys { get; init; } = ControllerKeyMap.Default;
+
     public const int CurrentSchemaVersion = 8;
 
     public static AppSettings Default { get; } = new(
@@ -83,8 +90,14 @@ public interface IAppSettingsService : IDisposable
     public ValueTask ToggleScreenGuardAsync(CancellationToken cancellationToken) =>
         SaveNonMotionAsync(Snapshot.Value with { AutoTurnOffPhoneScreen = !Snapshot.Value.AutoTurnOffPhoneScreen }, cancellationToken);
 
+    public ValueTask SavePhoneAudioOutputAsync(string output, CancellationToken token) =>
+        SaveAsync(Snapshot.Value with { PhoneAudioOutput = output }, token);
+
     public ValueTask SaveVideoUploadModeAsync(string mode, CancellationToken token) =>
         SaveAsync(Snapshot.Value with { VideoUploadMode = mode }, token);
+
+    public ValueTask SaveControllerKeysAsync(ControllerKeyMap keys, CancellationToken token) =>
+        SaveAsync(Snapshot.Value with { ControllerKeys = keys.Normalize() }, token);
 
     public ValueTask SavePhotoSyncAsync(bool enabled, CancellationToken token) =>
         SaveNonMotionAsync(Snapshot.Value with { VrcPhotoSyncEnabled = enabled }, token);

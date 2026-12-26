@@ -110,7 +110,7 @@
       "vrphonescreenoverlay.android": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )"
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )"
         }
       },
       "vrphonescreenoverlay.contracts": {
@@ -119,21 +119,24 @@
       "vrphonescreenoverlay.core": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )"
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )"
         }
       },
       "vrphonescreenoverlay.diagnostics": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Network": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Protocols": "[0.3.0, )"
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Network": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Protocols": "[0.3.1, )"
         }
+      },
+      "vrphonescreenoverlay.harmony": {
+        "type": "Project"
       },
       "vrphonescreenoverlay.input": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )"
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )"
         }
       },
       "vrphonescreenoverlay.media": {
@@ -141,15 +144,15 @@
         "dependencies": {
           "Concentus": "[2.2.2, )",
           "NAudio": "[3.0.0, )",
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )",
           "Vortice.MediaFoundation": "[3.8.3, )"
         }
       },
       "vrphonescreenoverlay.network": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Protocols": "[0.3.0, )"
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Protocols": "[0.3.1, )"
         }
       },
       "vrphonescreenoverlay.presentation": {
@@ -161,41 +164,37 @@
       "vrphonescreenoverlay.session": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Android": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Input": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Media": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Settings": "[0.3.0, )",
-          "VRPhoneScreenOverlay.SteamVR": "[0.3.0, )"
+          "VRPhoneScreenOverlay.Android": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Harmony": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Input": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Media": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Settings": "[0.3.1, )",
+          "VRPhoneScreenOverlay.SteamVR": "[0.3.1, )"
         }
       },
       "vrphonescreenoverlay.settings": {
-        "type": "Project"
-      },
-      "vrphonescreenoverlay.sharing": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Media": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Network": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Protocols": "[0.3.0, )"
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )"
         }
       },
       "vrphonescreenoverlay.steamvr": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Media": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Presentation": "[0.3.0, )",
-          "Vortice.Direct3D11": "[3.8.3, )"
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Media": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Presentation": "[0.3.1, )",
+          "Vortice.Direct3D11": "[3.8.3, )",
+          "Vortice.Direct3D12": "[3.8.3, )"
         }
       },
       "vrphonescreenoverlay.update": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Network": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Protocols": "[0.3.0, )"
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Network": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Protocols": "[0.3.1, )"
         }
       },
       "Concentus": {
@@ -224,6 +223,16 @@
         "requested": "[3.8.3, )",
         "resolved": "3.8.3",
         "contentHash": "JgFUswu2mgrSwcd0KRF2AnfeE5VbMEgcicmxPD1g2yXyomPIHbnX3wldBNHPOzzD0URC1WJ/pO1ymfi3imZwvg==",
+        "dependencies": {
+          "SharpGen.Runtime": "2.4.2-beta",
+          "Vortice.DXGI": "3.8.3"
+        }
+      },
+      "Vortice.Direct3D12": {
+        "type": "CentralTransitive",
+        "requested": "[3.8.3, )",
+        "resolved": "3.8.3",
+        "contentHash": "y3CCGGjIO26jNwNe+DXHnt8MePCDUPLRJz/+LSei2fN+0Tg7yEJE/jz2hxu9hpgyZNQbOYdl3bAwq1NHtsm4RQ==",
         "dependencies": {
           "SharpGen.Runtime": "2.4.2-beta",
           "Vortice.DXGI": "3.8.3"

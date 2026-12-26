@@ -72,13 +72,7 @@ public static class OpenVrControllerDiscovery
             started = true;
             // One probe at a time, fixed 1 KiB response, no output queue.
             char[] buffer = new char[1025];
-            int length = 0;
-            while (length < buffer.Length)
-            {
-                int read = await process.StandardOutput.ReadAsync(buffer.AsMemory(length), deadline.Token).ConfigureAwait(false);
-                if (read == 0) { break; }
-                length += read;
-            }
+            int length = await process.StandardOutput.ReadBlockAsync(buffer, deadline.Token).ConfigureAwait(false);
             if (length > 1024) { return Finish(new(true, null, "CONTROLLER_PROBE_INVALID")); }
             await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
             ControllerDiscoverySnapshot? result = JsonSerializer.Deserialize<ControllerDiscoverySnapshot>(buffer.AsSpan(0, length));
@@ -138,10 +132,16 @@ public static class OpenVrControllerDiscovery
             }
         }
         if (device == OpenVR.k_unTrackedDeviceIndexInvalid) { return new(false, null, "CONTROLLER_NOT_CONNECTED"); }
+        string? controllerType = ReadControllerType(system, device);
+        return controllerType is null ? new(true, null, "CONTROLLER_TYPE_UNKNOWN") : new(true, controllerType, "CONTROLLER_DETECTED");
+    }
+
+    internal static string? ReadControllerType(CVRSystem system, uint device)
+    {
         ETrackedPropertyError propertyError = ETrackedPropertyError.TrackedProp_Success;
         StringBuilder type = new(129);
         system.GetStringTrackedDeviceProperty(device, ETrackedDeviceProperty.Prop_ControllerType_String, type, 129, ref propertyError);
-        return propertyError == ETrackedPropertyError.TrackedProp_Success && OpenVrGenericBinding.ValidType(type.ToString())
-            ? new(true, type.ToString(), "CONTROLLER_DETECTED") : new(true, null, "CONTROLLER_TYPE_UNKNOWN");
+        string value = type.ToString();
+        return propertyError == ETrackedPropertyError.TrackedProp_Success && OpenVrGenericBinding.ValidType(value) ? value : null;
     }
 }

@@ -95,7 +95,7 @@ internal sealed class TranslationPanelController : IAsyncDisposable
                     changed = true;
                 }
                 int requestedScroll = channel.TakeScroll();
-                if (requestedScroll >= 0) { scroll = requestedScroll; changed = true; }
+                if (requestedScroll >= 0 && requestedScroll != scroll) { scroll = requestedScroll; changed = true; }
                 TranslationPanelHit? command = channel.Take();
                 if (command is not null)
                 {
@@ -121,9 +121,11 @@ internal sealed class TranslationPanelController : IAsyncDisposable
                                 _ => null,
                             };
                             if (mode is null || active is not null) { break; }
-                            if (string.IsNullOrWhiteSpace(configuration.Key)) { status = "请先在 PC 设置 → 翻译 → DeepSeek API 中配置密钥。"; break; }
+                            TranslationPreferences preferences = configuration.Preferences;
+                            if (preferences.ApiSource == TranslationApiSource.Personal && string.IsNullOrWhiteSpace(configuration.Key))
+                            { status = "请先在 PC 设置 → 翻译 → DeepSeek API 中配置密钥。"; break; }
                             activeMode = mode.Value;
-                            active = workflow.RunAsync(mode.Value, configuration.Preferences,
+                            active = workflow.RunAsync(mode.Value, preferences,
                                 new InlineProgress(value => Volatile.Write(ref progressValue, value)), shutter, token,
                                 () => configuration.Preferences.ShutterSound, countdown);
                             break;

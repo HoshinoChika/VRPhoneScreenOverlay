@@ -1,5 +1,5 @@
 {
-  "supports_dominant_hand_setting": true,
+  "supports_dominant_hand_setting": false,
   "default_bindings": [
     { "controller_type": "vive_controller", "binding_url": "bindings/vive_controller.json" },
     { "controller_type": "holographic_controller", "binding_url": "bindings/wmr.json" },
@@ -10,6 +10,12 @@
     { "controller_type": "pico_controller_ice", "binding_url": "bindings/pico_controller_ice.json" }
   ],
   "actions": [
+    {"name": "/actions/keys/in/primary", "requirement": "optional", "type": "boolean"},
+    {"name": "/actions/keys/in/secondary", "requirement": "optional", "type": "boolean"},
+    {"name": "/actions/keys/in/stick", "requirement": "optional", "type": "boolean"},
+    {"name": "/actions/holds/in/primary", "requirement": "optional", "type": "boolean"},
+    {"name": "/actions/holds/in/secondary", "requirement": "optional", "type": "boolean"},
+    {"name": "/actions/holds/in/stick", "requirement": "optional", "type": "boolean"},
     { "name": "/actions/main/in/LeftHandSpaceDrag", "requirement": "optional", "type": "boolean" },
     { "name": "/actions/main/in/RightHandSpaceDrag", "requirement": "optional", "type": "boolean" },
     { "name": "/actions/main/in/ResetOffsets", "requirement": "optional", "type": "boolean" },
@@ -18,6 +24,9 @@
     { "name": "/actions/main/in/PhoneRecents", "requirement": "suggested", "type": "boolean" },
     { "name": "/actions/main/in/PhoneControlPanel", "requirement": "suggested", "type": "boolean" },
     { "name": "/actions/main/in/PhoneScreenshot", "requirement": "suggested", "type": "boolean" },
+    { "name": "/actions/phonecontact/in/grab", "requirement": "optional", "type": "boolean" },
+    { "name": "/actions/phonecontact/in/scale", "requirement": "optional", "type": "vector2" },
+    { "name": "/actions/phonecontact/in/touch", "requirement": "optional", "type": "boolean" },
     { "name": "/actions/main/in/PhoneOverlayGrab", "requirement": "mandatory", "type": "boolean" },
     { "name": "/actions/main/in/PhoneOverlayScale", "requirement": "optional", "type": "vector2" },
     { "name": "/actions/main/in/PhoneOverlayTouch", "requirement": "mandatory", "type": "boolean" },
@@ -31,6 +40,9 @@
     { "name": "/actions/phonecapture/in/axis", "requirement": "optional", "type": "vector2" }
   ],
   "action_sets": [
+    { "name": "/actions/phonecontact", "usage": "hidden" },
+    {"name": "/actions/keys", "usage": "hidden"},
+    {"name": "/actions/holds", "usage": "hidden"},
     { "name": "/actions/main", "usage": "leftright" },
     { "name": "/actions/pointer", "usage": "hidden" },
     { "name": "/actions/phonerecall", "usage": "hidden" },

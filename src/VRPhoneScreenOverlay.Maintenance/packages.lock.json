@@ -14,16 +14,16 @@
       "vrphonescreenoverlay.diagnostics": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Network": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Protocols": "[0.3.0, )"
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Network": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Protocols": "[0.3.1, )"
         }
       },
       "vrphonescreenoverlay.network": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Protocols": "[0.3.0, )"
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Protocols": "[0.3.1, )"
         }
       },
       "vrphonescreenoverlay.protocols": {
@@ -32,9 +32,9 @@
       "vrphonescreenoverlay.update": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Network": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Protocols": "[0.3.0, )"
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Network": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Protocols": "[0.3.1, )"
         }
       }
     },

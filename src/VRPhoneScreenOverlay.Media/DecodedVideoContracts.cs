@@ -83,6 +83,7 @@ public interface IH264VideoDecoder : IDisposable
     public event EventHandler? OutputAvailable { add { } remove { } }
     public DecodedVideoFrame? TakeOutput() => null;
     public long ReplacedOutputFrames => 0;
+    public bool OutputOverdue => false;
     public string DiagnosticState => "synchronous-compatible";
     public ValueTask<DecodedVideoFrame?> DecodePacketAsync(ReadOnlyMemory<byte> payload,
         long presentationTimeMicroseconds, bool keyFrame, CancellationToken token)

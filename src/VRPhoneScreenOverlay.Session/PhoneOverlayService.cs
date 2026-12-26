@@ -56,8 +56,14 @@ public sealed record PhoneOverlaySnapshot(
     bool ScaleActive = false)
 {
     // The mean covers accepted samples over this session, not the latest frame.
+    public long LastSubmissionTick { get; init; }
+    public string? SubmissionBackend { get; init; }
+    public string? BackendFallbackReason { get; init; }
     public long EncodedQueueBytes { get; init; }
     public long PeakEncodedQueueBytes { get; init; }
+    public long EncodedDrops { get; init; }
+    public long DecodedReplacements { get; init; }
+    public long BusyTextureDrops { get; init; }
     public long EncodedQueueByteOverflows { get; init; }
     public VideoClockDiagnostic? VideoClock { get; init; }
     public VideoColorMetadata? VideoColor { get; init; }
@@ -178,6 +184,7 @@ public sealed class PhoneOverlayService(
 
     private IGpuVideoFramePresenter? _diagnosticPresenter;
     private LatestAndroidVideoFrameReader? _diagnosticEncodedReader;
+    private LatestDecodedVideoFrameReader? _diagnosticDecoder;
     private string _pipelinePhase = "idle";
 
     public PhoneOverlaySnapshot DiagnosticSnapshot
@@ -187,6 +194,7 @@ public sealed class PhoneOverlayService(
             lock (_gate)
             {
                 string phase = Volatile.Read(ref _pipelinePhase);
+                if (Volatile.Read(ref _diagnosticDecoder)?.OutputOverdue == true) { phase = "mft-process-output-overdue"; }
                 return _diagnosticSnapshot with
                 {
                     // Retain media evidence, but never replay its historical lifecycle state.
@@ -207,6 +215,11 @@ public sealed class PhoneOverlayService(
         bool keepAwakeWhileGrabbed,
         bool unlockKeypadEnabled)
     {
+        if (_videoSessions is PhonePlatformConnection { Preferences.Enabled: true })
+        {
+            keepAwakeWhileGrabbed = false;
+            unlockKeypadEnabled = false;
+        }
         menuOwner?.ConfigureLockScreenFeatures(keepAwakeWhileGrabbed, unlockKeypadEnabled);
         IOpenVrSceneOverlay? overlay;
         lock (_gate)
@@ -396,7 +409,7 @@ public sealed class PhoneOverlayService(
     public async ValueTask DisposeAsync()
     {
         await StopAsync(CancellationToken.None);
-        OpenVrBindingUiLauncher.Shutdown();
+        if (menuOwner is null) { OpenVrBindingUiLauncher.Shutdown(); }
     }
 
     private async Task RunAsync(
@@ -436,7 +449,8 @@ public sealed class PhoneOverlayService(
 
         try
         {
-            if (videoTrials is not null)
+            options = await PhoneVideoOptionsFactory.ResolveForStartAsync(_videoSessions, deviceKey, options, cancellationToken).ConfigureAwait(false);
+            if (videoTrials is not null && _videoSessions is not PhonePlatformConnection { Preferences.Enabled: true })
             {
                 VideoTrialContext context = videoTrialContext?.Invoke() ?? new(deviceKey ?? "unknown", 0, 0, "automatic");
                 if (deviceKey is not null && deviceKey != context.DeviceKey) { context = context with { DeviceKey = deviceKey, NativeWidth = 0, NativeHeight = 0 }; }
@@ -446,7 +460,9 @@ public sealed class PhoneOverlayService(
                 attemptId = trialId;
             }
             await RecordStageAsync(new("video-connect", "started",
-                $"resolution={options.ResolutionPercent}; bitrate={options.VideoBitrateBitsPerSecond}; fps={options.MaximumFramesPerSecond}; maxSize={options.MaximumSize}"), cancellationToken).ConfigureAwait(false);
+                _videoSessions is PhonePlatformConnection { Preferences.Enabled: true } platform
+                    ? $"nativeSize=true; bitrate=sdk-default; requestedFps={platform.Preferences.FramesPerSecond}"
+                    : $"resolution={options.ResolutionPercent}; bitrate={options.VideoBitrateBitsPerSecond}; fps={options.MaximumFramesPerSecond}; maxSize={options.MaximumSize}"), cancellationToken).ConfigureAwait(false);
             await using IAndroidVideoSession session = await _videoSessions.OpenAsync(
                 deviceKey,
                 options,
@@ -464,6 +480,11 @@ public sealed class PhoneOverlayService(
             int generation = -1;
             int submittedGeneration = -1;
             PhoneOverlayMetrics metrics = new();
+            bool useDx12 = _pipelineFactory.UseDx12;
+            string? fallbackReason = null;
+            long busyTextureDrops = 0;
+            long busySince = 0;
+            long lastBusy = 0;
             PhoneOverlayLogGate logGate = new();
             Stopwatch rateClock = Stopwatch.StartNew();
             Stopwatch sessionClock = Stopwatch.StartNew();
@@ -498,7 +519,7 @@ public sealed class PhoneOverlayService(
                 {
                     RecordStageAsync(new("decoder-create", "started", Width: packet.Width, Height: packet.Height,
                         Generation: packet.Generation), cancellationToken).AsTask().GetAwaiter().GetResult();
-                    IH264VideoDecoder created = _pipelineFactory.CreateDecoder(packet.Width, packet.Height, packet.Configuration.Span, detail =>
+                    IH264VideoDecoder created = _pipelineFactory.CreateDecoder(packet.Width, packet.Height, options.MaximumFramesPerSecond, packet.Configuration.Span, detail =>
                     {
                         RecordStageAsync(new("decoder-" + detail.Kind, detail.Phase, detail.Backend, packet.Width,
                             packet.Height, Generation: packet.Generation), cancellationToken).AsTask().GetAwaiter().GetResult();
@@ -518,9 +539,15 @@ public sealed class PhoneOverlayService(
                         catch (Exception cleanup) { throw new AggregateException(primary, cleanup); }
                         throw;
                     }
-                }, cancellationToken);
+                }, cancellationToken, onRecovery: session is HarmonyPhoneVideo ? null : error =>
+                {
+                    _log.TryWrite(new(DateTimeOffset.UtcNow, "video_recovery", error.ReasonCode,
+                        "正在等待关键帧重建解码器（1/1）", session.DeviceKey));
+                    RecordFailureAsync(error, "video-recovery").AsTask().GetAwaiter().GetResult();
+                });
 #pragma warning restore CA2000
-                keyguardTask = _keyguardMonitor.RunAsync(deviceKey, () => _unlockKeypadEnabled,
+                Volatile.Write(ref _diagnosticDecoder, decodedFrames);
+                keyguardTask = session is HarmonyPhoneVideo ? Task.CompletedTask : _keyguardMonitor.RunAsync(deviceKey, () => _unlockKeypadEnabled,
                     overlay.SetPhoneLocked, keyguardLifetime.Token);
                 inputEvidenceTask = PhoneInputEvidenceSampler.RunAsync(overlay, _inputRouting,
                     (interaction, routing) => CaptureInputEvidence(overlay, session.DeviceKey, interaction, routing),
@@ -578,7 +605,7 @@ public sealed class PhoneOverlayService(
                         Volatile.Write(ref _diagnosticPresenter, presenter);
                         Volatile.Write(ref _pipelinePhase, "present");
                         long conversionStartedAt = Stopwatch.GetTimestamp();
-                        GpuVideoFrame gpuFrame = presenter.Present(decoded);
+                        GpuVideoFrame gpuFrame = presenter.Present(decoded, deferFlush: useDx12);
                         long conversionCompletedAt = Stopwatch.GetTimestamp();
                         if (firstSubmission)
                         {
@@ -588,12 +615,60 @@ public sealed class PhoneOverlayService(
                         }
                         Volatile.Write(ref _pipelinePhase, "openvr-submit");
                         long submissionStartedAt = Stopwatch.GetTimestamp();
-                        overlay.Submit(gpuFrame);
+                        Action? recovered = firstSubmission && decodedFrames.IsRecoveryFrame(frame.Generation)
+                            ? () => _log.TryWrite(new(DateTimeOffset.UtcNow, "video_recovery", "VIDEO_RECOVERY_VISIBLE", "恢复画面已提交 SteamVR", session.DeviceKey))
+                            : null;
+                        if (useDx12)
+                        {
+                            try
+                            {
+                                if (!overlay.TrySubmitVideo(gpuFrame, recovered, useDx12: true))
+                                {
+                                    busyTextureDrops++;
+                                    long now = Environment.TickCount64;
+                                    if (lastBusy == 0 || now - lastBusy > 1000) { busySince = now; }
+                                    lastBusy = now;
+                                    Volatile.Write(ref _pipelinePhase, "dx12-slots-busy");
+                                    lock (_gate)
+                                    {
+                                        _diagnosticSnapshot = _diagnosticSnapshot with
+                                        {
+                                            BusyTextureDrops = busyTextureDrops,
+                                            DroppedFrames = busyTextureDrops + latestFrames.DroppedFrames + decodedFrames.ReplacedFrames + decodedFrames.NativeReplacedFrames
+                                        };
+                                    }
+                                    if (now - busySince >= 3000)
+                                    {
+                                        throw new OpenVrOverlayException("OPENVR_DX12_QUEUE_STALLED", "DX12 持续未完成画面提交，请切回 DX11 后重试");
+                                    }
+                                    continue;
+                                }
+                            }
+                            catch (OpenVrOverlayException error) when (metrics.SubmittedFrames == 0 &&
+                                error.ReasonCode is "OPENVR_DX12_UNAVAILABLE" or "OPENVR_DX12_SUBMIT_FAILED")
+                            {
+                                fallbackReason = error.ReasonCode;
+                                gpuFrame.FlushForFallback();
+                                useDx12 = false;
+                                _log.TryWrite(new(DateTimeOffset.UtcNow, "video_backend", error.ReasonCode, "DX12 首次提交失败，恢复 DX11", session.DeviceKey));
+                            }
+                        }
+                        if (!useDx12)
+                        {
+                            if (recovered is null) { overlay.Submit(gpuFrame); }
+                            else { overlay.SubmitRecoveryFrame(gpuFrame, recovered); }
+                            if (fallbackReason is not null && metrics.SubmittedFrames == 0)
+                            { await _pipelineFactory.RestoreDx11Async(cancellationToken).ConfigureAwait(false); }
+                        }
+                        if (recovered is not null)
+                        { _log.TryWrite(new(DateTimeOffset.UtcNow, "video_recovery", "VIDEO_RECOVERY_READY", "恢复画面纹理已就绪", session.DeviceKey)); }
+                        if (firstSubmission) { decodedFrames.ConfirmPresentation(frame.Generation); }
+                        lastBusy = 0;
                         long submittedAt = Stopwatch.GetTimestamp();
                         Volatile.Write(ref _pipelinePhase, "submitted");
                         if (firstSubmission)
                         {
-                            await RecordStageAsync(new("first-submit", "succeeded", Generation: generation), cancellationToken).ConfigureAwait(false);
+                            await RecordStageAsync(new("first-submit", "succeeded", useDx12 ? "DX12" : "DX11", Generation: generation), cancellationToken).ConfigureAwait(false);
                             if (trialId is not null)
                             {
                                 await videoTrials!.FirstFrameAsync(trialId, new(decoded.VisibleWidth, decoded.VisibleHeight,
@@ -665,7 +740,7 @@ public sealed class PhoneOverlayService(
                             gpuFrame.Width,
                             gpuFrame.Height,
                             metrics.SubmittedFrames,
-                            latestFrames.DroppedFrames + decodedFrames.ReplacedFrames + decodedFrames.NativeReplacedFrames,
+                            busyTextureDrops + latestFrames.DroppedFrames + decodedFrames.ReplacedFrames + decodedFrames.NativeReplacedFrames,
                             metrics.FramesPerSecond,
                             interaction.InputReady,
                             interaction.WorldAnchored,
@@ -697,6 +772,12 @@ public sealed class PhoneOverlayService(
                             interaction.ScaleBound,
                             interaction.ScaleActive)
                         {
+                            LastSubmissionTick = Environment.TickCount64,
+                            EncodedDrops = latestFrames.DroppedFrames,
+                            DecodedReplacements = decodedFrames.ReplacedFrames + decodedFrames.NativeReplacedFrames,
+                            BusyTextureDrops = busyTextureDrops,
+                            SubmissionBackend = useDx12 ? "DX12" : "DX11",
+                            BackendFallbackReason = fallbackReason,
                             UploadDiagnostic = presenter.UploadDiagnostic,
                             InputPath = interaction.InputPath,
                             InputRouting = Snapshot.InputRouting,
@@ -760,6 +841,7 @@ public sealed class PhoneOverlayService(
                     await RecordFailureAsync(error, "video-cleanup/decoder").ConfigureAwait(false);
                     await RecordStageAsync(new("video-cleanup/decoder", "failed"), CancellationToken.None).ConfigureAwait(false);
                 }
+                Volatile.Write(ref _diagnosticDecoder, null);
                 await CleanupAsync("encoded-reader", async () =>
                 {
                     try { if (latestFrames is not null) { await latestFrames.DisposeAsync().ConfigureAwait(false); } }
@@ -929,7 +1011,7 @@ public sealed class PhoneOverlayService(
             positioned ? width : 0,
             positioned ? height : 0,
             command.ScrollDelta,
-            command.UnlockDigit, command.GeometryRevision);
+            command.UnlockDigit, command.GeometryRevision, command.PointerId);
     }
 
     private void CaptureInputEvidence(IOpenVrSceneOverlay owner, string deviceKey,
@@ -957,6 +1039,9 @@ public sealed class PhoneOverlayService(
                 {
                     EncodedQueueBytes = video.EncodedQueueBytes,
                     PeakEncodedQueueBytes = video.PeakEncodedQueueBytes,
+                    EncodedDrops = video.EncodedDrops,
+                    DecodedReplacements = video.DecodedReplacements,
+                    BusyTextureDrops = video.BusyTextureDrops,
                     EncodedQueueByteOverflows = video.EncodedQueueByteOverflows,
                     VideoClock = video.VideoClock,
                     VideoColor = video.VideoColor,

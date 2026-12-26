@@ -96,8 +96,10 @@ internal sealed class UpdateRecoveryJournal : IDisposable
         { throw new IOException("Journal does not belong to this transaction."); }
     }
 
-    internal bool IsStable() => Directory.Exists(InstallDirectory) &&
-        Identity(InstallDirectory) == (_record.Committed ? _record.NewIdentity : _record.OldIdentity) &&
+    internal bool IsStable() => Directory.Exists(InstallDirectory) && IsStable(Identity(InstallDirectory));
+
+    private bool IsStable(string? identity) =>
+        identity == (_record.Committed ? _record.NewIdentity : _record.OldIdentity) &&
         (_record.Committed || !HasMarker(InstallDirectory, Token));
 
     internal void Recover(Func<bool>? canMove = null)
@@ -113,9 +115,10 @@ internal sealed class UpdateRecoveryJournal : IDisposable
             if (Identity(backup) != _record.OldIdentity) { throw new IOException("Backup identity differs from the transaction."); }
             if (Directory.Exists(InstallDirectory))
             {
-                if (Identity(InstallDirectory) == _record.OldIdentity && !HasMarker(InstallDirectory, Token))
+                string identity = Identity(InstallDirectory);
+                if (identity == _record.OldIdentity && !HasMarker(InstallDirectory, Token))
                 { _record = _record with { Committed = false }; Finish(); return; }
-                if (Identity(InstallDirectory) != _record.NewIdentity || !HasMarker(InstallDirectory, Token) || Directory.Exists(failed))
+                if (identity != _record.NewIdentity || !HasMarker(InstallDirectory, Token) || Directory.Exists(failed))
                 { throw new IOException("Installation changed outside the interrupted transaction."); }
                 if (canMove is not null && !canMove()) { throw new IOException("Application is running; recovery is deferred."); }
                 MoveForRecovery(InstallDirectory, failed, canMove);
@@ -124,9 +127,10 @@ internal sealed class UpdateRecoveryJournal : IDisposable
             MoveForRecovery(backup, InstallDirectory, canMove);
             _record = _record with { Committed = false };
         }
-        if (Directory.Exists(InstallDirectory) && Identity(InstallDirectory) == _record.OldIdentity)
+        string? restoredIdentity = Directory.Exists(InstallDirectory) ? Identity(InstallDirectory) : null;
+        if (restoredIdentity == _record.OldIdentity)
         { _record = _record with { Committed = false }; }
-        if (!IsStable()) { throw new IOException("No intact transaction installation can be recovered."); }
+        if (!IsStable(restoredIdentity)) { throw new IOException("No intact transaction installation can be recovered."); }
         Finish();
     }
 

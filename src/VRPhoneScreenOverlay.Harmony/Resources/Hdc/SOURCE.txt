@@ -1,0 +1,8 @@
+OpenHarmony HDC host for Windows x64, version 3.2.0c
+Distribution: OpenHarmony 6.1.1 LTS public SDK, Toolchains 6.1.0.47 (API 23).
+Archive: https://repo.huaweicloud.com/openharmony/os/6.1.1-LTS/ohos-sdk-windows_linux-public.tar.gz
+SHA-256: b55665d9e625966def3cc47cc9f09ab5e694d01c0fd9826b5b1b2a653d7d8d3c
+Member: ohos-sdk/windows/toolchains-windows-x64-6.1.0.47-Release.zip
+Included files are unmodified. See NOTICE.txt from the same toolchains archive.
+HDC source: https://github.com/openharmony/developtools_hdc
+Official source releases: https://repo.huaweicloud.com/openharmony/os/6.1.1-LTS/

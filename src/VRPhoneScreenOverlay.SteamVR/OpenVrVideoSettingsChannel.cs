@@ -1,6 +1,6 @@
 namespace VRPhoneScreenOverlay.SteamVR;
 
-public sealed record OpenVrVideoOptions(int Resolution, int Bitrate, int FrameRate);
+public sealed record OpenVrVideoOptions(int Resolution, int Bitrate, int FrameRate, bool ClassicShell = false);
 public enum OpenVrVideoApplyState { Idle, Applying, Applied, Failed }
 
 /// <summary>One pending request owned by the session worker. Reject new requests while busy;
@@ -31,6 +31,8 @@ public sealed class OpenVrVideoSettingsChannel
     public OpenVrVideoOptions Current { get { lock (_gate) { return _current; } } }
     public IReadOnlyList<int> Resolutions { get { lock (_gate) { return _resolutions; } } }
     public OpenVrVideoApplyState State { get { lock (_gate) { return _state; } } }
+
+    public Func<bool>? IsAvailable { get; init; }
 
     public void Publish(OpenVrVideoOptions current, IReadOnlyList<int> resolutions)
     {

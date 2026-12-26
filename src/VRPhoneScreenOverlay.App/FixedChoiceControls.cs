@@ -86,8 +86,11 @@ public class FixedStepSelector<T> : UserControl
             return false;
         }
 
-        _selectedIndex = index;
-        UpdateVisualState();
+        if (_selectedIndex != index)
+        {
+            _selectedIndex = index;
+            UpdateVisualState();
+        }
         return true;
     }
 
@@ -200,8 +203,6 @@ public class FixedStepSelector<T> : UserControl
 public class FixedSegmentSelector<T> : UserControl
     where T : notnull
 {
-    private readonly int _segmentWidth;
-    private readonly int _segmentHeight;
     private readonly int _segmentGap;
     private readonly float _segmentBorderWidth;
     private FixedChoiceNode<T>[] _nodes = [];
@@ -214,8 +215,6 @@ public class FixedSegmentSelector<T> : UserControl
         ArgumentOutOfRangeException.ThrowIfLessThan(segmentHeight, 32);
         _segmentGap = segmentGap;
         _segmentBorderWidth = segmentBorderWidth;
-        _segmentWidth = segmentWidth;
-        _segmentHeight = segmentHeight;
         AutoSize = false;
         Size = new Size(segmentWidth, segmentHeight);
         Margin = Padding.Empty;
@@ -243,7 +242,7 @@ public class FixedSegmentSelector<T> : UserControl
         ArgumentNullException.ThrowIfNull(nodes);
         FixedChoiceNode<T>[] values = nodes.ToArray();
         ArgumentOutOfRangeException.ThrowIfZero(values.Length);
-        if (!NodesMatch(values))
+        if (!_nodes.SequenceEqual(values))
         {
             BuildSegments(values);
         }
@@ -266,8 +265,11 @@ public class FixedSegmentSelector<T> : UserControl
             return false;
         }
 
-        _selectedIndex = index;
-        UpdateVisualState();
+        if (_selectedIndex != index)
+        {
+            _selectedIndex = index;
+            UpdateVisualState();
+        }
         return true;
     }
 
@@ -353,28 +355,6 @@ public class FixedSegmentSelector<T> : UserControl
             _buttons[index].Bounds = new Rectangle(usedWidth, 0, width, Height);
             usedWidth += width + gap;
         }
-    }
-
-    private bool NodesMatch(FixedChoiceNode<T>[] nodes)
-    {
-        if (_nodes.Length != nodes.Length)
-        {
-            return false;
-        }
-
-        for (int index = 0; index < nodes.Length; index++)
-        {
-            if (!EqualityComparer<T>.Default.Equals(_nodes[index].Value, nodes[index].Value) ||
-                !string.Equals(
-                    _nodes[index].DisplayText,
-                    nodes[index].DisplayText,
-                    StringComparison.Ordinal))
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private void OnSegmentClicked(object? sender, EventArgs eventArgs)

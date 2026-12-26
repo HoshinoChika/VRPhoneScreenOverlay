@@ -28,6 +28,11 @@ internal sealed class LatestDecodedVideoFrameReader : IAsyncDisposable
     private readonly object _gate = new();
     private readonly Task _producer;
     private readonly int _maximumPackets;
+    private readonly Action<MediaDecoderException>? _onRecovery;
+    private readonly TimeProvider _clock;
+    private bool _presented;
+    private bool _attemptedRecovery;
+    private ITimer? _recoveryTimer;
     private long _submittedPackets;
     private DecodedStreamFrame? _latest;
     private ExceptionDispatchInfo? _failure;
@@ -48,13 +53,17 @@ internal sealed class LatestDecodedVideoFrameReader : IAsyncDisposable
     public long SubmittedPackets => Interlocked.Read(ref _submittedPackets);
     public long OmittedTimestamps => Interlocked.Read(ref _omittedTimestamps);
     public long NativeReplacedFrames => Interlocked.Read(ref _nativeReplaced) + (Volatile.Read(ref _active)?.ReplacedOutputFrames ?? 0);
+    public bool OutputOverdue => Volatile.Read(ref _active)?.OutputOverdue == true;
     public string DiagnosticState => $"{Volatile.Read(ref _active)?.DiagnosticState ?? _lastDiagnostic}; staleOutputs={StaleOutputFrames}; encodedQueueBytes={_encoded.QueuedPayloadBytes}; peakEncodedQueueBytes={_encoded.PeakQueuedPayloadBytes}; encodedQueueByteOverflows={_encoded.ByteBudgetOverflows}";
 
     public LatestDecodedVideoFrameReader(LatestAndroidVideoFrameReader encoded,
-        Func<AndroidLatestVideoFrame, IH264VideoDecoder> create, CancellationToken token, int maximumPackets = 0)
+        Func<AndroidLatestVideoFrame, IH264VideoDecoder> create, CancellationToken token, int maximumPackets = 0,
+        Action<MediaDecoderException>? onRecovery = null, TimeProvider? clock = null)
     {
         _encoded = encoded;
         _create = create;
+        _onRecovery = onRecovery;
+        _clock = clock ?? TimeProvider.System;
         ArgumentOutOfRangeException.ThrowIfNegative(maximumPackets);
         _maximumPackets = maximumPackets;
         _stop = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -81,6 +90,46 @@ internal sealed class LatestDecodedVideoFrameReader : IAsyncDisposable
         }
     }
 
+    public bool IsRecoveryFrame(int generation)
+    {
+        lock (_gate) { return _recoveryTimer != null && _generation == generation; }
+    }
+
+    public void ConfirmPresentation(int generation)
+    {
+        lock (_gate)
+        {
+            if (_generation != generation || _failure != null) { return; }
+            _presented = true;
+            _recoveryTimer?.Dispose();
+            _recoveryTimer = null;
+        }
+    }
+
+    private bool BeginRecovery(MediaDecoderException error, CancellationToken token)
+    {
+        lock (_gate)
+        {
+            if (_onRecovery == null || !_presented || _attemptedRecovery || _disposed || _failure != null ||
+                token.IsCancellationRequested || error.ReasonCode != "MEDIA_MFT_SYNC_OUTPUT_TIMEOUT") { return false; }
+            _attemptedRecovery = true;
+            _generation = -1;
+            _latest?.Dispose();
+            _latest = null;
+            _recoveryTimer = _clock.CreateTimer(_ =>
+            {
+                lock (_gate)
+                {
+                    if (_recoveryTimer != null && !_disposed)
+                    {
+                        Fail(new MediaDecoderException("MEDIA_VIDEO_RECOVERY_TIMEOUT", "等待恢复的视频画面超时", error));
+                    }
+                }
+            }, null, TimeSpan.FromSeconds(15), Timeout.InfiniteTimeSpan);
+        }
+        return true;
+    }
+
     private async Task ProduceAsync(CancellationToken token)
     {
         IH264VideoDecoder? decoder = null;
@@ -95,7 +144,6 @@ internal sealed class LatestDecodedVideoFrameReader : IAsyncDisposable
                 {
                     if (packet.Generation != _generation)
                     {
-                        ReleaseDecoder();
                         lock (_gate)
                         {
                             _generation = packet.Generation;
@@ -103,6 +151,7 @@ internal sealed class LatestDecodedVideoFrameReader : IAsyncDisposable
                             _latest?.Dispose();
                             _latest = null;
                         }
+                        ReleaseDecoder();
                         decoder = _create(packet);
                         Volatile.Write(ref _active, decoder);
                         output = new(this, decoder, packet.Generation, packet.Width, packet.Height);
@@ -111,8 +160,20 @@ internal sealed class LatestDecodedVideoFrameReader : IAsyncDisposable
                     }
                     output!.Remember(packet.PresentationTimeMicroseconds, packet.EstimatedCaptureTimestamp, packet.ReceivedTimestamp, Stopwatch.GetTimestamp(), packet.Clock);
                     Interlocked.Increment(ref _submittedPackets);
-                    DecodedVideoFrame? frame = await decoder!.DecodePacketAsync(packet.Payload,
-                        packet.PresentationTimeMicroseconds, packet.IsKeyFrame, token).ConfigureAwait(false);
+                    DecodedVideoFrame? frame;
+                    try
+                    {
+                        frame = await decoder!.DecodePacketAsync(packet.Payload,
+                            packet.PresentationTimeMicroseconds, packet.IsKeyFrame, token).ConfigureAwait(false);
+                    }
+                    catch (MediaDecoderException error)
+                    {
+                        if (!BeginRecovery(error, token)) { throw; }
+                        _encoded.RestartAtNextKeyFrame();
+                        _onRecovery!(error);
+                        ReleaseDecoder();
+                        continue;
+                    }
                     if (frame is not null) { output.Publish(frame); }
                     output.OnAvailable(null, EventArgs.Empty);
                 }
@@ -171,10 +232,11 @@ internal sealed class LatestDecodedVideoFrameReader : IAsyncDisposable
         }
     }
 
-    private void Fail(Exception error)
+    private void Fail(Exception error, int? generation = null)
     {
         lock (_gate)
         {
+            if (generation.HasValue && generation != _generation) { return; }
             // One terminal failure, not an ever-growing exception chain from repeated
             // output notifications. Cleanup failure is retained separately below.
             _failure ??= ExceptionDispatchInfo.Capture(error);
@@ -186,7 +248,7 @@ internal sealed class LatestDecodedVideoFrameReader : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        lock (_gate) { if (_disposed) { return; } _disposed = true; _latest?.Dispose(); _latest = null; }
+        lock (_gate) { if (_disposed) { return; } _disposed = true; _recoveryTimer?.Dispose(); _recoveryTimer = null; _latest?.Dispose(); _latest = null; }
         await _stop.CancelAsync().ConfigureAwait(false);
         try { await _producer.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false); }
         catch (TimeoutException error)
@@ -242,7 +304,7 @@ internal sealed class LatestDecodedVideoFrameReader : IAsyncDisposable
                 DecodedVideoFrame? frame = decoder.TakeOutput();
                 if (frame is not null) { Publish(frame); }
             }
-            catch (Exception error) { owner.Fail(error); }
+            catch (Exception error) { owner.Fail(error, generation); }
         }
     }
 }

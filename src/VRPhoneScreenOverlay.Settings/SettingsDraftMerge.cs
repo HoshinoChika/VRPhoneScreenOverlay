@@ -10,6 +10,8 @@ public static class SettingsDraftMerge
         VideoBitrateMbps = current.VideoBitrateMbps != previous.VideoBitrateMbps ? current.VideoBitrateMbps : draft.VideoBitrateMbps,
         VideoMaximumFramesPerSecond = current.VideoMaximumFramesPerSecond != previous.VideoMaximumFramesPerSecond ? current.VideoMaximumFramesPerSecond : draft.VideoMaximumFramesPerSecond,
         VideoUploadMode = current.VideoUploadMode != previous.VideoUploadMode ? current.VideoUploadMode : draft.VideoUploadMode,
+        UseDx12 = current.UseDx12 != previous.UseDx12 ? current.UseDx12 : draft.UseDx12,
+        ClassicPhoneShell = current.ClassicPhoneShell != previous.ClassicPhoneShell ? current.ClassicPhoneShell : draft.ClassicPhoneShell,
         UpdateChannel = current.UpdateChannel != previous.UpdateChannel ? current.UpdateChannel : draft.UpdateChannel,
     };
 }

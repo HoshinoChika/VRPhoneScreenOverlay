@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -14,7 +15,10 @@ public sealed partial class LocalSoftwareFileInspector(string applicationDirecto
     private readonly string _application = Path.GetFullPath(applicationDirectory);
     private readonly string _data = Path.GetFullPath(dataDirectory);
 
-    public async Task<TroubleshootingCheckResult> InspectAsync(CancellationToken cancellationToken)
+    public Task<TroubleshootingCheckResult> InspectAsync(CancellationToken cancellationToken) =>
+        InspectAsync(static () => Assembly.GetEntryAssembly()?.GetManifestResourceStream("BindingToolRecovery.zip"), cancellationToken);
+
+    internal async Task<TroubleshootingCheckResult> InspectAsync(Func<Stream?> openBindingInventory, CancellationToken cancellationToken)
     {
         DateTimeOffset started = DateTimeOffset.UtcNow;
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -28,14 +32,23 @@ public sealed partial class LocalSoftwareFileInspector(string applicationDirecto
                 await HashGroupAsync("Adb", Path.Combine(_data, "adb-runtime"), token, runtimeCopy: true).ConfigureAwait(false),
                 await HashGroupAsync("Scrcpy", Path.Combine(_application, "resources", "scrcpy"), token).ConfigureAwait(false),
                 await HashGroupAsync("OpenVr", _application, token).ConfigureAwait(false))));
-            evidence.Add(new("binding_tool", "software_files", await InspectBindingToolAsync(token).ConfigureAwait(false)));
+            Dictionary<string, string> bindingReadability = new(StringComparer.Ordinal);
+            using (Stream? inventory = openBindingInventory())
+            {
+                evidence.Add(new("binding_tool", "software_files", await InspectBindingToolAsync(inventory, bindingReadability, token).ConfigureAwait(false)));
+            }
+            Task<string> InspectInstalledAsync(string name, bool json)
+            {
+                token.ThrowIfCancellationRequested();
+                return bindingReadability.TryGetValue(name, out string? status) ? Task.FromResult(status) :
+                    InspectFileAsync(Path.Combine(_application, name), json, null, token);
+            }
             List<string> binaries = [];
             foreach (string name in new[] { "VRPhoneScreenOverlay.dll", "VRPhoneScreenOverlay.Diagnostics.dll",
                 "VRPhoneScreenOverlay.Android.dll", "VRPhoneScreenOverlay.Session.dll", "VRPhoneScreenOverlay.SteamVR.dll",
                 "VRPhoneScreenOverlay.Maintenance.exe", "VRPhoneScreenOverlay.SteamVR.BindingTool.exe" })
             {
-                token.ThrowIfCancellationRequested();
-                binaries.Add(name + "=" + await InspectFileAsync(Path.Combine(_application, name), false, null, token).ConfigureAwait(false));
+                binaries.Add(name + "=" + await InspectInstalledAsync(name, false).ConfigureAwait(false));
             }
             evidence.Add(new("binaries", "software_files", string.Join(';', binaries) + ";binaryCheck=readability_only;fullInstallationHashNotChecked=true"));
             List<string> configuration = [];
@@ -46,7 +59,7 @@ public sealed partial class LocalSoftwareFileInspector(string applicationDirecto
             foreach (string name in new[] { "action_manifest.json", "manifest.vrmanifest", "service.config.json",
                 "VRPhoneScreenOverlay.SteamVR.BindingTool.deps.json", "VRPhoneScreenOverlay.SteamVR.BindingTool.runtimeconfig.json" })
             {
-                configuration.Add("packaged_" + name + "=" + await InspectFileAsync(Path.Combine(_application, name), true, null, token).ConfigureAwait(false));
+                configuration.Add("packaged_" + name + "=" + await InspectInstalledAsync(name, true).ConfigureAwait(false));
             }
             evidence.Add(new("configuration", "software_files", string.Join(';', configuration) +
                 ";jsonCheck=object_syntax_only;missingOptionalUserFileMayBeNormal=true;contentsNotUploaded=true"));
@@ -109,20 +122,15 @@ public sealed partial class LocalSoftwareFileInspector(string applicationDirecto
             long length = stream.Length;
             if (length > (json ? _maximumJsonBytes : _maximumFileBytes)) { return "size_limit"; }
             if (length == 0) { return "empty"; }
-            // Read exactly the bounded snapshot. Concurrent modification is inconclusive, not file corruption.
+            if (!json) { return await InspectBinaryAsync(stream, length, expectedHash, token).ConfigureAwait(false); }
+
             byte[] bytes = new byte[(int)length];
             await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
             if (stream.Length != length) { return "changed_during_check"; }
-            if (json)
-            {
-                ReadOnlyMemory<byte> jsonBytes = bytes.AsSpan().StartsWith(new byte[] { 0xef, 0xbb, 0xbf }) ? bytes.AsMemory(3) : bytes;
-                using JsonDocument document = JsonDocument.Parse(jsonBytes, new JsonDocumentOptions { MaxDepth = 32 });
-                if (document.RootElement.ValueKind != JsonValueKind.Object) { return "invalid_json_object"; }
-                if (expectedHash is null) { return "json_object_readable"; }
-            }
-            if (expectedHash is not null)
-            { return string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), expectedHash, StringComparison.OrdinalIgnoreCase) ? "hash_valid" : "hash_mismatch"; }
-            return "readable";
+            ReadOnlyMemory<byte> jsonBytes = bytes.AsSpan().StartsWith(new byte[] { 0xef, 0xbb, 0xbf }) ? bytes.AsMemory(3) : bytes;
+            using JsonDocument document = JsonDocument.Parse(jsonBytes, new JsonDocumentOptions { MaxDepth = 32 });
+            if (document.RootElement.ValueKind != JsonValueKind.Object) { return "invalid_json_object"; }
+            return expectedHash is null ? "json_object_readable" : HashStatus(SHA256.HashData(bytes), expectedHash);
         }
         catch (FileNotFoundException) { return "missing"; }
         catch (DirectoryNotFoundException) { return "missing"; }
@@ -131,6 +139,19 @@ public sealed partial class LocalSoftwareFileInspector(string applicationDirecto
         catch (JsonException) { return "invalid_json"; }
         catch (IOException) { return "unreadable_or_busy"; }
     }
+
+    internal static async Task<string> InspectBinaryAsync(Stream source, long length, string? expectedHash, CancellationToken token)
+    {
+        using SnapshotReadStream snapshot = new(source, length);
+        string status = "readable";
+        if (expectedHash is null) { await snapshot.CopyToAsync(Stream.Null, token).ConfigureAwait(false); }
+        else { status = HashStatus(await SHA256.HashDataAsync(snapshot, token).ConfigureAwait(false), expectedHash); }
+        if (snapshot.Position != length) { return "unreadable_or_busy"; }
+        return source.Length == length ? status : "changed_during_check";
+    }
+
+    private static string HashStatus(byte[] actual, string expected) =>
+        string.Equals(Convert.ToHexString(actual), expected, StringComparison.OrdinalIgnoreCase) ? "hash_valid" : "hash_mismatch";
 
     private async Task<string> ProbeStorageAsync(CancellationToken token)
     {

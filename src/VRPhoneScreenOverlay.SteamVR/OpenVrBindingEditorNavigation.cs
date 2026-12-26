@@ -12,11 +12,9 @@ public static class OpenVrBindingEditorNavigation
         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         using ClientWebSocket socket = new();
-        socket.Options.Proxy = null;
-        socket.Options.SetRequestHeader("Origin", "http://localhost:27062");
         try
         {
-            await socket.ConnectAsync(new Uri("ws://127.0.0.1:27062/"), deadline.Token).ConfigureAwait(false);
+            await OpenVrBindingSocket.ConnectAsync(socket, deadline.Token).ConfigureAwait(false);
             await NavigateAsync(socket, deadline.Token).ConfigureAwait(false);
             return new(true, OpenVrReasonCodes.BindingUiOpened, "已请求打开 SteamVR 手柄绑定页面");
         }
@@ -49,7 +47,9 @@ public static class OpenVrBindingEditorNavigation
         await SendAsync(socket, "mailbox_send bindingui/Desktop " + target.ToJsonString(), token).ConfigureAwait(false);
         for (int messages = 0; messages < 32; messages++)
         {
-            JsonObject reply = await ReceiveAsync(socket, token).ConfigureAwait(false);
+            const string invalidReply = "Invalid desktop binding mailbox reply.";
+            JsonObject reply = await OpenVrBindingSocket.ReceiveAsync(socket, 4096, invalidReply, token)
+                .ConfigureAwait(false) as JsonObject ?? throw new InvalidDataException(invalidReply);
             if (reply["type"]?.GetValue<string>() == "mailbox_registered" && reply["message_id"]?.GetValue<int>() == 1 &&
                 string.Equals(reply["mailbox_name"]?.GetValue<string>(), "bindingui/Desktop", StringComparison.OrdinalIgnoreCase)) { return; }
         }
@@ -58,19 +58,4 @@ public static class OpenVrBindingEditorNavigation
 
     private static async Task SendAsync(WebSocket socket, string text, CancellationToken token) =>
         await socket.SendAsync(Encoding.UTF8.GetBytes(text).AsMemory(), WebSocketMessageType.Text, true, token).ConfigureAwait(false);
-
-    private static async Task<JsonObject> ReceiveAsync(WebSocket socket, CancellationToken token)
-    {
-        using MemoryStream data = new();
-        byte[] buffer = new byte[1024];
-        while (true)
-        {
-            ValueWebSocketReceiveResult result = await socket.ReceiveAsync(buffer.AsMemory(), token).ConfigureAwait(false);
-            if (result.MessageType != WebSocketMessageType.Text || data.Length + result.Count > 4096)
-            { throw new InvalidDataException("Invalid desktop binding mailbox reply."); }
-            await data.WriteAsync(buffer.AsMemory(0, result.Count), token).ConfigureAwait(false);
-            if (result.EndOfMessage) { break; }
-        }
-        return JsonNode.Parse(data.ToArray()) as JsonObject ?? throw new InvalidDataException("Invalid desktop binding mailbox reply.");
-    }
 }

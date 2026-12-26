@@ -9,7 +9,7 @@ internal sealed class UiScaleLayout : IDisposable
 {
     private readonly MainShellView _root;
     private readonly List<Baseline> _controls = [];
-    private Dictionary<FontSpec, Font> _fonts = [];
+    private readonly Dictionary<FontSpec, Font> _fonts = [];
     private bool _disposed;
 
     public UiScaleLayout(MainShellView root)
@@ -24,17 +24,16 @@ internal sealed class UiScaleLayout : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(scale, 0);
         _root.ContentScale = scale;
-        Dictionary<FontSpec, Font> replacement = [];
         foreach (Baseline item in _controls) { item.Control.SuspendLayout(); }
         try
         {
             foreach (Baseline item in _controls)
             {
-                if (!replacement.TryGetValue(item.Font, out Font? font))
+                FontSpec target = item.Font with { Pixels = item.Font.Pixels * scale };
+                if (!_fonts.TryGetValue(target, out Font? font))
                 {
-                    font = new Font(item.Font.Name, item.Font.Pixels * scale,
-                        item.Font.Style, GraphicsUnit.Pixel);
-                    replacement.Add(item.Font, font);
+                    font = new Font(target.Name, target.Pixels, target.Style, GraphicsUnit.Pixel);
+                    _fonts.Add(target, font);
                 }
                 item.Control.Font = font;
                 item.Control.Padding = ScalePadding(item.Padding, scale);
@@ -61,25 +60,39 @@ internal sealed class UiScaleLayout : IDisposable
             }
             foreach (Baseline item in _controls)
             {
-                if (item.Control is VideoUploadModeSelectorControl upload) { upload.ArrangeHelpIcons(); }
+                if (item.Control is ButtonTextHelpIcon buttonHelp) { buttonHelp.Arrange(); }
                 else if (item.Control is AboutPageView about) { about.ApplyScrollLayout(scale); }
                 else if (item.Control is SettingsPageView settings) { settings.ApplyStatusLayout(); }
             }
-            foreach (Font font in _fonts.Values) { font.Dispose(); }
-            _fonts = replacement;
+        }
+
+        // An open popup can borrow a font without belonging to the designer baseline.
+        HashSet<Font> inUse = new(ReferenceEqualityComparer.Instance);
+        CollectFonts(_root, inUse);
+        foreach (var entry in _fonts)
+        {
+            if (inUse.Contains(entry.Value)) { continue; }
+            _fonts.Remove(entry.Key);
+            entry.Value.Dispose();
         }
     }
 
-    public void Dispose()
+    private static void CollectFonts(Control control, HashSet<Font> inUse)
     {
-        if (_disposed) { return; }
+        inUse.Add(control.Font);
+        foreach (Control child in control.Controls) { CollectFonts(child, inUse); }
+    }
+
+    // A snapshot or test may end layout updates while its controls are still alive.
+    public void Dispose() => _disposed = true;
+
+    private void OnRootDisposed(object? sender, EventArgs e)
+    {
         _disposed = true;
         _root.Disposed -= OnRootDisposed;
         foreach (Font font in _fonts.Values) { font.Dispose(); }
         _fonts.Clear();
     }
-
-    private void OnRootDisposed(object? sender, EventArgs e) => Dispose();
 
     private void Capture(Control control, Point parentOrigin)
     {

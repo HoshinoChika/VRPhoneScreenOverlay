@@ -1,14 +1,12 @@
 using System.IO.Compression;
-using System.Reflection;
 using System.Text.Json;
 
 namespace VRPhoneScreenOverlay.Diagnostics;
 
 public sealed partial class LocalSoftwareFileInspector
 {
-    private async Task<string> InspectBindingToolAsync(CancellationToken token)
+    private async Task<string> InspectBindingToolAsync(Stream? source, Dictionary<string, string> readability, CancellationToken token)
     {
-        using Stream? source = Assembly.GetEntryAssembly()?.GetManifestResourceStream("BindingToolRecovery.zip");
         if (source is null) { return "bindingToolIntegrity=unknown;trustedInventoryUnavailable=true"; }
         try
         {
@@ -23,7 +21,11 @@ public sealed partial class LocalSoftwareFileInspector
                 string name = "VRPhoneScreenOverlay.SteamVR.BindingTool" + suffix;
                 string? hash = document.RootElement.GetProperty("files").GetProperty(name).GetString();
                 if (hash is not { Length: 64 }) { return "bindingToolIntegrity=unknown;invalidInventory=true"; }
-                results.Add(name + "=" + await InspectFileAsync(Path.Combine(_application, name), suffix.EndsWith(".json", StringComparison.Ordinal), hash, token).ConfigureAwait(false));
+                bool json = suffix.EndsWith(".json", StringComparison.Ordinal);
+                string status = await InspectFileAsync(Path.Combine(_application, name), json, hash, token).ConfigureAwait(false);
+                results.Add(name + "=" + status);
+                // A hash result follows a complete read and, for JSON, successful object parsing.
+                readability[name] = status is "hash_valid" or "hash_mismatch" ? (json ? "json_object_readable" : "readable") : status;
             }
             return string.Join(';', results) + ";trustedInventory=embedded_application;scope=helper_four_files";
         }

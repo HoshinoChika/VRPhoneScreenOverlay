@@ -13,6 +13,7 @@ internal static class IncidentExceptionCapture
         List<IncidentExceptionCause> causes = [];
         List<(Exception Error, int? Parent)> pending = [(error, null)];
         HashSet<Exception> seen = new(ReferenceEqualityComparer.Instance);
+        DiagnosticSanitizer sanitizer = new();
         bool truncated = false;
         for (int next = 0; next < pending.Count && causes.Count < maximumCauses; next++)
         {
@@ -29,8 +30,8 @@ internal static class IncidentExceptionCapture
             {
                 Geometry = current is IVideoGeometryFailure { Geometry: { } geometry } ? geometry with
                 {
-                    Stage = Bound(DiagnosticSanitizer.SanitizeText(geometry.Stage ?? "unknown"), 64),
-                    Layout = Bound(DiagnosticSanitizer.SanitizeText(geometry.Layout ?? "unknown"), 64)
+                    Stage = Bound(sanitizer.SanitizeText(geometry.Stage ?? "unknown"), 64),
+                    Layout = Bound(sanitizer.SanitizeText(geometry.Layout ?? "unknown"), 64)
                 } : null
             });
             IEnumerable<Exception> children = current is AggregateException aggregate

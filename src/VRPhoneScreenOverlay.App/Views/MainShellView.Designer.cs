@@ -7,7 +7,7 @@ partial class MainShellView
     private System.ComponentModel.IContainer components = null;
     private Panel sidebar = null!;
     private Panel divider = null!;
-    private Panel pageHost = null!;
+    private MainPageHost pageHost = null!;
     private SurfacePanel titleBar = null!;
     private ApplicationIconView appMark = null!;
     private Label productTitle = null!;
@@ -46,7 +46,7 @@ partial class MainShellView
         featuresNavigation = new NavigationButton();
         videoNavigation = new NavigationButton();
         aboutNavigation = new NavigationButton();
-        pageHost = new Panel();
+        pageHost = new MainPageHost();
         titleBar = new SurfacePanel();
         appMark = new ApplicationIconView();
         productTitle = new Label();
@@ -86,17 +86,17 @@ partial class MainShellView
         settingsNavigation.Size = new Size(104, 44);
         settingsNavigation.Text = "设置";
         // featuresNavigation
-        featuresNavigation.Icon = UiIcons.Puzzle;
+        featuresNavigation.Icon = UiIcons.Control;
         featuresNavigation.Location = new Point(12, 66);
         featuresNavigation.Name = "featuresNavigation";
         featuresNavigation.Size = new Size(104, 44);
-        featuresNavigation.Text = "功能";
+        featuresNavigation.Text = "按键";
         // videoNavigation
         videoNavigation.Icon = UiIcons.Video;
         videoNavigation.Location = new Point(12, 118);
         videoNavigation.Name = "videoNavigation";
         videoNavigation.Size = new Size(104, 44);
-        videoNavigation.Text = "画面";
+        videoNavigation.Text = "媒体";
         // aboutNavigation
         aboutNavigation.Icon = UiIcons.Info;
         aboutNavigation.Location = new Point(12, 402);

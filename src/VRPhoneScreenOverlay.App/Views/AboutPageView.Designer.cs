@@ -484,8 +484,6 @@ partial class AboutPageView
         enlargedCodePanel.Size = new Size(596, 424);
         enlargedCodePanel.SurfaceColor = UiPalette.Surface;
         enlargedCodePanel.Visible = false;
-        enlargedCode.ResourceName = "author-douyin.jpg";
-        enlargedCode.Crop = new Rectangle(66, 0, 1204, 1204);
         enlargedCode.Location = new Point(144, 44);
         enlargedCode.Size = new Size(308, 308);
         closeCodeButton.Text = "返回关于";

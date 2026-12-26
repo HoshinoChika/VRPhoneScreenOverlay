@@ -6,9 +6,9 @@
 
 **在 VR 里操作手机、翻译画面、分享截图。**
 
-Windows x64 · SteamVR · Android · USB / 无线连接
+Windows x64 · SteamVR · Android / HarmonyOS · USB / 无线连接
 
-当前正式版本 **0.3.0** · 解压即用
+当前正式版本 **0.3.1** · 解压即用
 
 **[官网下载](https://hoshinochika.com/vrpso/download/) · [GitHub 下载](https://github.com/HoshinoChika/VRPhoneScreenOverlay/releases/latest) · [使用教程](https://hoshinochika.com/vrpso/guide/)**
 
@@ -20,13 +20,14 @@ Windows x64 · SteamVR · Android · USB / 无线连接
 
 | 功能 | 说明 |
 | :--- | :--- |
+| 桌面投屏 | 无需启动 SteamVR，用鼠标和键盘操作手机。 |
 | 操作手机 | 用手柄点击、滑动、滚动，返回桌面或切换应用。 |
 | 摆放浮窗 | 抓取、缩放、调整透明度，隐藏后长按手柄按键唤回。 |
-| 手机声音 | 将支持采集的手机内部音频播放到电脑或头显。 |
+| 手机声音 | 安卓可选择跟随 Windows 默认设备、指定音频设备或仅手机播放。 |
 | 有线和无线连接 | 支持 USB、二维码、配对码和手动 IP 连接。 |
 | 截图识图 | 翻译 VR 画面、解答题目、理解图片内容。支持内置服务和个人 DeepSeek API Key。 |
 | 截图发手机 | 选择截图范围，倒计时后将图片发送到手机。 |
-| 手机剪贴板 | 在浮窗中查看复制内容，解析支持的视频链接。 |
+| 手机剪贴板 | 在浮窗中查看复制内容，手动或自动解析抖音和 B 站链接。 |
 | VRChat 相册同步 | 开启后，将新拍的照片同步到已连接手机。 |
 | 画面设置 | 调整分辨率、码率、帧率和显卡画面处理模式。 |
 | 手柄与辅助功能 | 查看或调整手柄绑定，按需开启空间拖拽和 PICO 麦克风改善功能。 |
@@ -44,20 +45,20 @@ Windows x64 · SteamVR · Android · USB / 无线连接
 
 到[官网下载页](https://hoshinochika.com/vrpso/download/)或 [GitHub Release](https://github.com/HoshinoChika/VRPhoneScreenOverlay/releases/latest) 下载。
 
-- 使用软件：下载 `VRPhoneScreenOverlay-0.3.0-win-x64.zip`，解压后运行 `VRPhoneScreenOverlay.exe`。
-- 查看源码：下载 `VRPhoneScreenOverlay-0.3.0-source.zip`。
+- 使用软件：下载 `VRPhoneScreenOverlay-0.3.1-win-x64.zip`，解压后运行 `VRPhoneScreenOverlay.exe`。
+- 查看源码：下载 `VRPhoneScreenOverlay-0.3.1-source.zip`。
 - 历史版本：在官网下载页选择对应版本。
 
 **部分机器上旧版本更新可能会失败，需要重新下载完整包替换。**
 
 ## 开始使用
 
-准备 Windows x64 电脑、SteamVR 和 Android 手机。PICO、Quest 等头显通过电脑进入 SteamVR 使用。无线调试配对通常需要 Android 11 或以上，内部音频采集取决于手机系统和应用支持。
+准备 Windows x64 电脑和 Android 或 HarmonyOS 手机。鸿蒙暂不支持内部音频、双指触控及熄屏。PICO、Quest 等头显通过电脑进入 SteamVR 使用。无线调试配对通常需要 Android 11 或以上，内部音频采集取决于手机系统和应用支持。
 
 1. 手机开启开发者选项及 USB 调试。
 2. 用数据线连接电脑，在手机上允许调试授权；也可在同一局域网中使用无线调试配对。
-3. 启动 SteamVR 和软件，在“连接管理”中选择手机并连接。
-4. 打开手机浮窗，按“功能”页的手柄说明操作。
+3. 启动软件，在“连接管理”中选择平台和手机并连接。
+4. 选择“桌面投屏”，或启动 SteamVR 后打开 VR 浮窗，在“按键”页分配手柄操作。
 
 部分手机需要额外开启“USB 调试（安全设置）”。浮窗显示在你自己的 SteamVR 画面中。
 

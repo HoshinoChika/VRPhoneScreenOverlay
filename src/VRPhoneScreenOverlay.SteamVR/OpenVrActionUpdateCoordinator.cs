@@ -1,3 +1,5 @@
+using VRPhoneScreenOverlay.Contracts;
+
 namespace VRPhoneScreenOverlay.SteamVR;
 
 internal readonly record struct OpenVrSharedPlayspaceInput(
@@ -20,6 +22,10 @@ internal sealed record OpenVrPlayspaceControlRequest(bool Enabled, float Multipl
 internal sealed class OpenVrActionUpdateCoordinator
 {
     private readonly object _gate = new();
+    private ControllerKeyMap _keyMap = ControllerKeyMap.Default;
+    public ControllerKeyMap KeyMap => Volatile.Read(ref _keyMap);
+    public void SetKeyMap(ControllerKeyMap map) => Volatile.Write(ref _keyMap, map);
+
     private bool _phonePollerActive;
     private bool _playspaceEnabled;
     private OpenVrPlayspaceInputSample _inputSample;
@@ -38,6 +44,23 @@ internal sealed class OpenVrActionUpdateCoordinator
     private long _resetRequestedAt;
     private long _coalescedResets;
     public long CoalescedResets { get { lock (_gate) { return _coalescedResets; } } }
+    // A physical reset is a release/hold edge. Retain one edge until the next
+    // compositor frame, with the same expiry as the menu reset.
+    private long? _keyResetAt;
+    public void RequestKeyReset()
+    {
+        lock (_gate) { _keyResetAt = Environment.TickCount64; }
+    }
+    public bool TakeKeyReset()
+    {
+        lock (_gate)
+        {
+            long? at = _keyResetAt;
+            _keyResetAt = null;
+            return at.HasValue && Environment.TickCount64 - at.Value <= 500;
+        }
+    }
+
     public void RequestReset()
     {
         lock (_gate)
@@ -138,6 +161,8 @@ internal sealed class OpenVrActionUpdateCoordinator
 
             // Retain raw input and the Dashboard state sampled for the same
             // UpdateActionState call. Consumers distinguish reuse from a release.
+            if (!inputSample.IsValid || inputSample.DashboardVisible) { _keyResetAt = null; }
+            else if (inputSample.ResetPressed && !_inputSample.ResetPressed) { _keyResetAt = Environment.TickCount64; }
             _inputSample = inputSample;
             _inputRevision++;
         }
@@ -163,6 +188,7 @@ internal sealed class OpenVrActionUpdateCoordinator
         lock (_gate)
         {
             _phonePollerActive = false;
+            _keyResetAt = null;
             _pendingReset = false;
             _inputSample = default;
             _pendingControls = null;

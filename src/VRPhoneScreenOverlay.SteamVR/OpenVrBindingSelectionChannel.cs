@@ -16,9 +16,7 @@ internal sealed class OpenVrBindingSelectionChannel(HttpClient client, WebSocket
         ClientWebSocket? socket = new();
         try
         {
-            socket.Options.Proxy = null;
-            socket.Options.SetRequestHeader("Origin", "http://localhost:27062");
-            await socket.ConnectAsync(new Uri("ws://127.0.0.1:27062/"), token).ConfigureAwait(false);
+            await OpenVrBindingSocket.ConnectAsync(socket, token).ConfigureAwait(false);
             await socket.SendAsync(Encoding.UTF8.GetBytes("input_open").AsMemory(), WebSocketMessageType.Text, true, token).ConfigureAwait(false);
             OpenVrBindingSelectionChannel channel = new(client, socket);
             socket = null; // Ownership transferred to the control channel.
@@ -40,7 +38,8 @@ internal sealed class OpenVrBindingSelectionChannel(HttpClient client, WebSocket
         // not prove that SteamVR accepted and loaded the binding.
         while (true)
         {
-            JsonObject message = await ReceiveAsync(deadline.Token).ConfigureAwait(false);
+            JsonObject message = await OpenVrBindingSocket.ReceiveAsync(socket, 1_048_576, "Invalid SteamVR binding notification.", deadline.Token)
+                .ConfigureAwait(false) as JsonObject ?? throw new InvalidDataException("Invalid binding notification JSON.");
             IEnumerable<JsonNode?> notifications = message["notifications"] switch
             {
                 JsonArray values => values,
@@ -59,21 +58,6 @@ internal sealed class OpenVrBindingSelectionChannel(HttpClient client, WebSocket
                 return;
             }
         }
-    }
-
-    private async Task<JsonObject> ReceiveAsync(CancellationToken token)
-    {
-        using MemoryStream message = new();
-        byte[] buffer = new byte[4096];
-        while (true)
-        {
-            ValueWebSocketReceiveResult result = await socket.ReceiveAsync(buffer.AsMemory(), token).ConfigureAwait(false);
-            if (result.MessageType != WebSocketMessageType.Text || message.Length + result.Count > 1_048_576)
-            { throw new InvalidDataException("Invalid SteamVR binding notification."); }
-            await message.WriteAsync(buffer.AsMemory(0, result.Count), token).ConfigureAwait(false);
-            if (result.EndOfMessage) { break; }
-        }
-        return JsonNode.Parse(message.ToArray()) as JsonObject ?? throw new InvalidDataException("Invalid binding notification JSON.");
     }
 
     public ValueTask DisposeAsync()

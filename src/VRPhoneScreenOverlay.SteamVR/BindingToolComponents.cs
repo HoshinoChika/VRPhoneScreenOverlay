@@ -45,17 +45,18 @@ public sealed class BindingToolComponents(string directory, string version, Func
             using JsonDocument document = await JsonDocument.ParseAsync(manifestStream, cancellationToken: deadline.Token).ConfigureAwait(false);
             JsonElement root = document.RootElement;
             if (root.GetProperty("version").GetString() != version) { throw new BindingToolComponentException("BINDING_COMPONENT_VERSION_MISMATCH"); }
-            Dictionary<string, byte[]> trusted = new(StringComparer.Ordinal);
+            Dictionary<string, (ReadOnlyMemory<byte> Content, string Sha256)> trusted = new(StringComparer.Ordinal);
             foreach (string name in FileNames)
             {
                 ZipArchiveEntry entry = archive.GetEntry(name) ?? throw new InvalidDataException("Missing component.");
                 await using Stream input = await entry.OpenAsync(deadline.Token).ConfigureAwait(false);
-                using MemoryStream bytes = new();
+                using MemoryStream bytes = new((int)entry.Length);
                 await input.CopyToAsync(bytes, deadline.Token).ConfigureAwait(false);
-                byte[] content = bytes.ToArray();
-                if (content.Length == 0 || Convert.ToHexStringLower(SHA256.HashData(content)) != root.GetProperty("files").GetProperty(name).GetString())
+                ReadOnlyMemory<byte> content = bytes.GetBuffer().AsMemory(0, (int)bytes.Length);
+                string digest = Convert.ToHexStringLower(SHA256.HashData(content.Span));
+                if (content.IsEmpty || digest != root.GetProperty("files").GetProperty(name).GetString())
                 { throw new InvalidDataException("Invalid recovery bytes."); }
-                trusted.Add(name, content);
+                trusted.Add(name, (content, digest));
             }
             files = await InspectAsync(trusted, deadline.Token).ConfigureAwait(false);
             if (files.All(f => f.Status == "valid")) { return; }
@@ -80,7 +81,7 @@ public sealed class BindingToolComponents(string directory, string version, Func
                 await using (FileStream output = new(temporary, FileMode.Create, FileAccess.Write, FileShare.None,
                     8192, FileOptions.Asynchronous | FileOptions.WriteThrough))
                 {
-                    await output.WriteAsync(trusted[damaged.File], deadline.Token).ConfigureAwait(false);
+                    await output.WriteAsync(trusted[damaged.File].Content, deadline.Token).ConfigureAwait(false);
                     await output.FlushAsync(deadline.Token).ConfigureAwait(false);
                 }
                 File.Move(temporary, destination, overwrite: true);
@@ -98,14 +99,14 @@ public sealed class BindingToolComponents(string directory, string version, Func
         }
     }
 
-    private async Task<ComponentFileEvidence[]> InspectAsync(Dictionary<string, byte[]> trusted, CancellationToken token)
+    private async Task<ComponentFileEvidence[]> InspectAsync(Dictionary<string, (ReadOnlyMemory<byte> Content, string Sha256)> trusted, CancellationToken token)
     {
         List<ComponentFileEvidence> result = [];
-        foreach ((string name, byte[] content) in trusted)
+        foreach (var (name, component) in trusted)
         {
             string path = Path.Combine(directory, name);
             AssertPlainPath(path);
-            string expected = Convert.ToHexStringLower(SHA256.HashData(content));
+            string expected = component.Sha256;
             if (!File.Exists(path)) { result.Add(new(name, "missing", null, expected, null)); continue; }
             await using FileStream input = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             string actual = input.Length <= 8 * 1024 * 1024 ? Convert.ToHexStringLower(await SHA256.HashDataAsync(input, token).ConfigureAwait(false)) : "size-limit";

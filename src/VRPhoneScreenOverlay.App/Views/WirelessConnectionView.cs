@@ -3,9 +3,11 @@ namespace VRPhoneScreenOverlay.App.Views;
 public partial class WirelessConnectionView : UserControl
 {
     private IReadOnlyList<VRPhoneScreenOverlay.Android.ManagedAndroidDevice> _devices = [];
+    private WirelessPairingMethod? _listedMethod;
     public WirelessConnectionView()
     {
         InitializeComponent();
+        WirePlatformControls();
         TextInputGuard.Attach(autoPairCode, text => text.Length <= 6 && text.All(char.IsAsciiDigit));
         TextInputGuard.Attach(pairCode, text => text.Length <= 6 && text.All(char.IsAsciiDigit));
         deviceManager.CancelButton.Click += (_, _) => { deviceManager.CancelEdit(); HideDeviceManager(); };
@@ -30,12 +32,16 @@ public partial class WirelessConnectionView : UserControl
         _ = methodSelector.SelectValue(method);
     }
 
+    private void ApplyPanels()
+    {
+        qrPanel.Visible = !_wasHarmony && Method == WirelessPairingMethod.Scan;
+        codePanel.Visible = !_wasHarmony && Method == WirelessPairingMethod.Code;
+        manualPanel.Visible = !_wasHarmony && Method == WirelessPairingMethod.Manual;
+        usbPanel.Visible = !_wasHarmony && Method == WirelessPairingMethod.Usb;
+    }
     private void ApplyMethod()
     {
-        qrPanel.Visible = Method == WirelessPairingMethod.Scan;
-        codePanel.Visible = Method == WirelessPairingMethod.Code;
-        manualPanel.Visible = Method == WirelessPairingMethod.Manual;
-        usbPanel.Visible = Method == WirelessPairingMethod.Usb;
+        ApplyPanels();
         ClearPairingCode();
         SetDevices(_devices);
         MethodChanged?.Invoke(this, EventArgs.Empty);
@@ -93,7 +99,9 @@ public partial class WirelessConnectionView : UserControl
 
     internal void SetDevices(IReadOnlyList<VRPhoneScreenOverlay.Android.ManagedAndroidDevice> devices)
     {
-        _devices = devices;
+        WirelessPairingMethod method = Method;
+        if (_listedMethod == method && _devices.SequenceEqual(devices)) { return; }
+        _listedMethod = null;
         UpdatingDevices = true;
         deviceList.BeginUpdate();
         historyDeviceList.BeginUpdate();
@@ -104,14 +112,14 @@ public partial class WirelessConnectionView : UserControl
             deviceList.Items.Clear();
             historyDeviceList.Items.Clear();
             foreach (var device in devices.Where(device => HasConnectionPath(device) &&
-                (Method == WirelessPairingMethod.Usb ? device.Transport == VRPhoneScreenOverlay.Android.AndroidTransport.Usb
+                (method == WirelessPairingMethod.Usb ? device.Transport == VRPhoneScreenOverlay.Android.AndroidTransport.Usb
                     : device.Transport == VRPhoneScreenOverlay.Android.AndroidTransport.Network)).OrderByDescending(device => device.IsSelected))
             {
                 int index = deviceList.Items.Add(new ConnectionDeviceListEntry(device));
                 if (device.DeviceKey == currentKey) { deviceList.SelectedIndex = index; }
             }
             foreach (var device in devices.Where(device => !HasConnectionPath(device) && device.LastConnectedAt is not null &&
-                (Method == WirelessPairingMethod.Usb ? device.Transport == VRPhoneScreenOverlay.Android.AndroidTransport.Usb
+                (method == WirelessPairingMethod.Usb ? device.Transport == VRPhoneScreenOverlay.Android.AndroidTransport.Usb
                     : device.Transport == VRPhoneScreenOverlay.Android.AndroidTransport.Network)).OrderByDescending(device => device.LastConnectedAt))
             {
                 int index = historyDeviceList.Items.Add(new ConnectionDeviceListEntry(device));
@@ -119,6 +127,8 @@ public partial class WirelessConnectionView : UserControl
             }
             currentEmpty.Visible = deviceList.Items.Count == 0;
             historyEmpty.Visible = historyDeviceList.Items.Count == 0;
+            _devices = devices.ToArray();
+            _listedMethod = method;
         }
         finally
         {
@@ -140,6 +150,7 @@ public partial class WirelessConnectionView : UserControl
 
     internal void SetBusy(bool busy)
     {
+        harmonyPanel.Enabled = !busy;
         methodSelector.Enabled = !busy;
         autoPairButton.Enabled = !busy;
         autoPairCode.Enabled = !busy;

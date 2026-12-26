@@ -61,3 +61,14 @@ PC 端需要 Windows x64、可用的 D3D11/Media Foundation 和 SteamVR/OpenVR�
 - [scrcpy 4.1 音频条件](https://github.com/Genymobile/scrcpy/blob/v4.1/doc/audio.md)
 - [微软已移除的 Windows 功能](https://learn.microsoft.com/en-us/windows/whats-new/removed-features)
 - 本仓库 AndroidCapabilityEvaluator、PhoneVideoOptionsFactory、AndroidDisplaySize、OpenVrBindingGuide、内置绑定及相应仿真测试。
+
+
+## 原生鸿蒙
+
+| 系统 | 参考证据 | 本软件的实际设备验收 |
+|---|---|---|
+| HarmonyOS 7.0 | 上游零售机记录覆盖画面、触控、转屏与剪贴板 | USB、无线、头显、系统图库待测 |
+| HarmonyOS 6.x | 上游记录覆盖画面、触控与转屏 | USB、无线、头显、系统图库待测。剪贴板读取需单独探测 |
+| HarmonyOS 5.x | 缺少该桥接版本可核对的完整真机记录 | 待测 |
+
+[上游实测记录](https://github.com/ns-zzj/dsh-hos-scrcpy/tree/c2f94df15542d471f8c5d9908a78e335041caa4f)

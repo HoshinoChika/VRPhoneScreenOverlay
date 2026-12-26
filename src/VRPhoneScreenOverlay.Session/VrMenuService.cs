@@ -28,6 +28,7 @@ public sealed class VrMenuService(
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private volatile bool _openRequested;
     private bool _closeCompleted;
+    private bool _closePending;
     private volatile bool _autoOpenEnabled;
     private int _autoOpenEpoch;
     private int _observedAutoOpenEpoch;
@@ -83,10 +84,18 @@ public sealed class VrMenuService(
             }
             if (!open)
             {
+                _closePending = true;
                 owner.SuspendVideoAcquisition();
+                try { owner.HideForClose(); }
+                catch (OpenVrOverlayException)
+                {
+                    // The runtime may already be gone. Still drain and detach.
+                    log.TryWrite(new(DateTimeOffset.UtcNow, "vr_menu_request", "VR_MENU_HIDE_FAILED", "隐藏浮窗失败，继续关闭视频会话"));
+                }
                 if (stopVideo is not null) { await stopVideo().ConfigureAwait(false); }
                 owner.Detach();
             }
+            _closePending = false;
             _openRequested = open;
             _closeCompleted = !open;
             _manualCloseHold = !open;
@@ -133,14 +142,15 @@ public sealed class VrMenuService(
                     int epoch = Volatile.Read(ref _autoOpenEpoch);
                     if (epoch != _observedAutoOpenEpoch)
                     { _observedAutoOpenEpoch = epoch; _manualCloseHold = false; }
-                    if (_autoOpenEnabled && !_manualCloseHold && !_openRequested && current != 0 && runtimeReady())
+                    if (!_closePending && _autoOpenEnabled && !_manualCloseHold && !_openRequested && current != 0 && runtimeReady())
                     {
                         _openRequested = true;
                         _closeCompleted = false;
                         log.TryWrite(new(DateTimeOffset.UtcNow, "vr_menu_request", "VR_MENU_AUTO_OPEN_REQUESTED",
                             "SteamVR 已就绪，按已保存设置自动打开 VR 浮窗"));
                     }
-                    if (!_openRequested || current == 0 || (!owner.IsReady && !runtimeReady()))
+                    if (_closePending) { reason = "VR_MENU_CLOSE_PENDING"; }
+                    else if (!_openRequested || current == 0 || (!owner.IsReady && !runtimeReady()))
                     {
                         if (_openRequested) { owner.Detach(); }
                         reason = _openRequested ? "VR_MENU_WAITING" : _closeCompleted ? "VR_MENU_CLOSED" : "VR_MENU_NOT_REQUESTED";
@@ -165,6 +175,7 @@ public sealed class VrMenuService(
                 {
                     log.TryWrite(new(DateTimeOffset.UtcNow, "vr_menu", reason,
                         reason == "VR_MENU_READY" ? "VR 菜单已就绪" :
+                        reason == "VR_MENU_CLOSE_PENDING" ? "正在等待上次浮窗关闭完成，可重试关闭" :
                         reason == "VR_MENU_CLOSED" ? "VR 浮窗关闭请求已完成" :
                         reason == "VR_MENU_NOT_REQUESTED" ? "尚未请求打开 VR 浮窗" :
                         reason == "VR_MENU_RETRY" ? "VR 菜单创建或恢复失败，等待重试" : "已请求打开 VR 浮窗，等待运行时就绪"));

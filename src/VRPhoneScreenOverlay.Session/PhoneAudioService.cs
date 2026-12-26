@@ -23,6 +23,10 @@ public sealed record PhoneAudioSnapshot(
     TimeSpan BufferedDuration = default,
     string OutputDeviceId = "")
 {
+    internal bool CanResumePlayback => ReasonCode == "AUDIO_PHONE_PLAYBACK" || State == PhoneAudioState.Playing ||
+        State == PhoneAudioState.Starting && ReasonCode == MediaReasonCodes.AudioCaptureReady;
+    internal bool StartupEnded => State == PhoneAudioState.Faulted ||
+        State == PhoneAudioState.Degraded && ReasonCode is MediaReasonCodes.AudioStartTimeout or MediaReasonCodes.AudioStartEnded;
     public VRPhoneScreenOverlay.Contracts.AudioPlaybackDiagnostic? PlaybackDiagnostic { get; init; }
 }
 
@@ -40,16 +44,20 @@ public interface IPhoneAudioService : IAsyncDisposable
     public event EventHandler<PhoneAudioChangedEventArgs>? StateChanged;
 
     public ValueTask StartAsync(string? deviceKey, CancellationToken cancellationToken);
+    public ValueTask StartForVrAsync(string deviceKey, CancellationToken token) => StartAsync(deviceKey, token);
 
     public ValueTask StopAsync(CancellationToken cancellationToken);
 }
 
 public sealed class PhoneAudioService : IPhoneAudioService
 {
+    private readonly IPhoneAudioRoute? _routing;
     private const int _maximumAutomaticAttempts = 3;
     private readonly Func<IAudioDecoder> _createDecoder;
     private readonly Func<ValueTask<IAudioSink>> _createSink;
+    private readonly Func<string, ValueTask<IAudioSink>> _createEndpointSink;
     private readonly TimeSpan _retryDelay;
+    private readonly TimeProvider _clock;
     private readonly IAndroidAudioSessionFactory _audioSessions;
     private readonly IAndroidConnectionLogSink _log;
     private readonly TimeSpan _startupTimeout;
@@ -70,9 +78,9 @@ public sealed class PhoneAudioService : IPhoneAudioService
         IAndroidAudioSessionFactory audioSessions,
         IAndroidConnectionLogSink log,
         TimeSpan? startupTimeout = null,
-        TimeSpan? retryDelay = null)
+        TimeSpan? retryDelay = null, IPhoneAudioRoute? routing = null)
         : this(audioSessions, log, AudioPipelineFactory.CreateOpusDecoder,
-            AudioPipelineFactory.CreateRegulatedWasapiSinkAsync, startupTimeout, retryDelay)
+            AudioPipelineFactory.CreateRegulatedWasapiSinkAsync, startupTimeout, retryDelay, routing: routing)
     {
     }
 
@@ -82,8 +90,12 @@ public sealed class PhoneAudioService : IPhoneAudioService
         Func<IAudioDecoder> createDecoder,
         Func<ValueTask<IAudioSink>> createSink,
         TimeSpan? startupTimeout = null,
-        TimeSpan? retryDelay = null)
+        TimeSpan? retryDelay = null,
+        TimeProvider? clock = null, IPhoneAudioRoute? routing = null, Func<string, ValueTask<IAudioSink>>? createEndpointSink = null)
     {
+        _routing = routing;
+        _createEndpointSink = createEndpointSink ?? AudioPipelineFactory.CreatePhoneSinkAsync;
+        _clock = clock ?? TimeProvider.System;
         _createDecoder = createDecoder ?? throw new ArgumentNullException(nameof(createDecoder));
         _createSink = createSink ?? throw new ArgumentNullException(nameof(createSink));
         _audioSessions = audioSessions ?? throw new ArgumentNullException(nameof(audioSessions));
@@ -117,6 +129,19 @@ public sealed class PhoneAudioService : IPhoneAudioService
     }
 
     public event EventHandler<PhoneAudioChangedEventArgs>? StateChanged;
+
+    public async ValueTask StartForVrAsync(string deviceKey, CancellationToken token)
+    {
+        try { await StartAsync(deviceKey, token).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception error)
+        {
+            var (reason, _) = MapFailure(error);
+            Publish(new PhoneAudioSnapshot(PhoneAudioState.Faulted, reason, "手机音频启动失败"));
+            _log.TryWrite(new(DateTimeOffset.UtcNow, "audio_faulted", reason, "手机音频启动失败", deviceKey,
+                ExceptionType: error.GetType().FullName));
+        }
+    }
 
     public async ValueTask StartAsync(string? deviceKey, CancellationToken cancellationToken)
     {
@@ -264,28 +289,84 @@ public sealed class PhoneAudioService : IPhoneAudioService
         TaskCompletionSource started,
         CancellationToken cancellationToken)
     {
-        for (int attempt = 1; attempt <= _maximumAutomaticAttempts; attempt++)
+        if (_routing is null)
+        {
+            await RunOutputAsync(deviceKey, started, "", cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            string output = _routing.Effective;
+            TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Observe(object? sender, EventArgs args)
+            {
+                if (_routing.Effective != output) { changed.TrySetResult(); }
+            }
+            _routing.Changed += Observe;
+            try
+            {
+                Observe(null, EventArgs.Empty);
+                if (changed.Task.IsCompleted) { continue; }
+                if (output == PhonePlaybackDevices.Phone)
+                {
+                    Publish(new(PhoneAudioState.Playing, "AUDIO_PHONE_PLAYBACK", "当前由手机播放", OutputDeviceId: PhonePlaybackDevices.Phone));
+                    started.TrySetResult();
+                    await changed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+                using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                Task playing = RunOutputAsync(deviceKey, started, output, lifetime.Token);
+                if (await Task.WhenAny(playing, changed.Task).ConfigureAwait(false) == changed.Task)
+                {
+                    await lifetime.CancelAsync().ConfigureAwait(false);
+                    await playing.ConfigureAwait(false);
+                }
+                else
+                {
+                    await playing.ConfigureAwait(false);
+                    if (cancellationToken.IsCancellationRequested) { return; }
+                    await changed.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+            finally { _routing.Changed -= Observe; }
+        }
+    }
+
+    private async Task RunOutputAsync(string? deviceKey, TaskCompletionSource started, string endpoint, CancellationToken cancellationToken)
+    {
+        int consecutiveFailures = 0;
+        while (consecutiveFailures < _maximumAutomaticAttempts)
         {
             Publish(new PhoneAudioSnapshot(
                 PhoneAudioState.Starting,
                 MediaReasonCodes.AudioStarting,
-                attempt == 1
+                consecutiveFailures == 0
                     ? "正在连接手机内部音频"
-                    : $"正在重试手机音频（{attempt}/{_maximumAutomaticAttempts}）"));
+                    : $"正在重试手机音频（{consecutiveFailures + 1}/{_maximumAutomaticAttempts}）"));
             try
             {
-                await RunSessionAsync(deviceKey, started, cancellationToken).ConfigureAwait(false);
+                await RunSessionAsync(deviceKey, started, endpoint, () =>
+                {
+                    if (consecutiveFailures > 0)
+                    {
+                        _log.TryWrite(new(DateTimeOffset.UtcNow, "audio_recovery", "AUDIO_RECOVERY_STABLE",
+                            $"已稳定播放，重置连续失败计数 {consecutiveFailures}", deviceKey));
+                        consecutiveFailures = 0;
+                    }
+                }, cancellationToken).ConfigureAwait(false);
                 throw new AudioPipelineException(
                     MediaReasonCodes.AudioStreamEnded,
                     "手机音频流已结束");
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                started.TrySetCanceled(cancellationToken);
+                if (_routing is null) { started.TrySetCanceled(cancellationToken); }
                 return;
             }
             catch (Exception exception) when (IsExpectedAudioFailure(exception))
             {
+                consecutiveFailures++;
                 (string code, string message) = MapFailure(exception);
                 Publish(new PhoneAudioSnapshot(
                     PhoneAudioState.Degraded,
@@ -296,11 +377,11 @@ public sealed class PhoneAudioService : IPhoneAudioService
                     DateTimeOffset.UtcNow,
                     "audio_degraded",
                     code,
-                    message,
+                    $"{message}（连续失败 {consecutiveFailures}/{_maximumAutomaticAttempts}）",
                     deviceKey,
                     ExceptionType: exception.GetType().FullName,
                     ExceptionMessage: exception.Message));
-                if (attempt < _maximumAutomaticAttempts)
+                if (consecutiveFailures < _maximumAutomaticAttempts)
                 {
                     try
                     {
@@ -329,6 +410,8 @@ public sealed class PhoneAudioService : IPhoneAudioService
     private async Task RunSessionAsync(
         string? deviceKey,
         TaskCompletionSource started,
+        string endpoint,
+        Action confirmStable,
         CancellationToken cancellationToken)
     {
         await using IAndroidAudioSession session = await _audioSessions.OpenAsync(
@@ -343,10 +426,18 @@ public sealed class PhoneAudioService : IPhoneAudioService
         }
 
         await using IAudioDecoder decoder = _createDecoder();
-        await using IAudioSink sink = await _createSink()
-            .ConfigureAwait(false);
+        await using IAudioSink sink = endpoint.Length == 0 ? await _createSink().ConfigureAwait(false) :
+            await _createEndpointSink(endpoint).ConfigureAwait(false);
+        // A paused phone may have no first packet until it receives the media play command.
+        cancellationToken.ThrowIfCancellationRequested();
+        Publish(new(PhoneAudioState.Starting, MediaReasonCodes.AudioCaptureReady, "音频采集与输出已准备，等待手机音频", OutputDeviceId: sink.OutputDeviceId));
         long decodedPackets = 0;
         long droppedBuffers = 0;
+        long? firstWrite = null;
+        long previousWrite = 0;
+        long lastDelivered = -1;
+        long lastProgress = 0;
+        bool stable = false;
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -367,6 +458,32 @@ public sealed class PhoneAudioService : IPhoneAudioService
             }
 
             await sink.WriteTimestampedAsync(frame.Samples, frame.PresentationTimeMicroseconds, cancellationToken).ConfigureAwait(false);
+            long now = _clock.GetTimestamp();
+            var playback = sink.PlaybackDiagnostic;
+            bool gap = decodedPackets == 0 || _clock.GetElapsedTime(previousWrite, now) > TimeSpan.FromSeconds(1);
+            previousWrite = now;
+            if (playback is { } measurement)
+            {
+                if (gap || measurement.DeliveredFrames != lastDelivered)
+                {
+                    lastProgress = now;
+                    lastDelivered = measurement.DeliveredFrames;
+                }
+                else if (_clock.GetElapsedTime(lastProgress, now) >= TimeSpan.FromSeconds(3))
+                {
+                    throw new AudioPipelineException(MediaReasonCodes.AudioOutputUnavailable, "音频输出已停止消费，正在重新连接");
+                }
+            }
+            if (!stable)
+            {
+                // A blocked reader or sink must not earn recovery credit during a packet gap.
+                if (gap) { firstWrite = now; }
+                if (firstWrite is long start && _clock.GetElapsedTime(start, now) >= TimeSpan.FromMinutes(1))
+                {
+                    confirmStable();
+                    stable = true;
+                }
+            }
             decodedPackets++;
             PhoneAudioSnapshot playing = new(
                 PhoneAudioState.Playing,
@@ -376,7 +493,7 @@ public sealed class PhoneAudioService : IPhoneAudioService
                 droppedBuffers,
                 sink.BufferedDuration,
                 sink.OutputDeviceId)
-            { PlaybackDiagnostic = sink.PlaybackDiagnostic };
+            { PlaybackDiagnostic = playback };
             Publish(playing);
             started.TrySetResult();
         }

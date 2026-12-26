@@ -11,6 +11,7 @@
           CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"
           TargetPath="licenses\VRPhoneScreenOverlay-LICENSE.txt" />
     <ProjectReference Include="..\VRPhoneScreenOverlay.Presentation\VRPhoneScreenOverlay.Presentation.csproj" />
+    <ProjectReference Include="..\VRPhoneScreenOverlay.Harmony\VRPhoneScreenOverlay.Harmony.csproj" />
     <ProjectReference Include="..\VRPhoneScreenOverlay.Android\VRPhoneScreenOverlay.Android.csproj" />
     <ProjectReference Include="..\VRPhoneScreenOverlay.Contracts\VRPhoneScreenOverlay.Contracts.csproj" />
     <ProjectReference Include="..\VRPhoneScreenOverlay.Core\VRPhoneScreenOverlay.Core.csproj" />
@@ -20,7 +21,6 @@
     <ProjectReference Include="..\VRPhoneScreenOverlay.Network\VRPhoneScreenOverlay.Network.csproj" />
     <ProjectReference Include="..\VRPhoneScreenOverlay.Protocols\VRPhoneScreenOverlay.Protocols.csproj" />
     <ProjectReference Include="..\VRPhoneScreenOverlay.Session\VRPhoneScreenOverlay.Session.csproj" />
-    <ProjectReference Include="..\VRPhoneScreenOverlay.Sharing\VRPhoneScreenOverlay.Sharing.csproj" />
     <ProjectReference Include="..\VRPhoneScreenOverlay.Settings\VRPhoneScreenOverlay.Settings.csproj" />
     <ProjectReference Include="..\VRPhoneScreenOverlay.SteamVR\VRPhoneScreenOverlay.SteamVR.csproj" />
     <ProjectReference Include="..\VRPhoneScreenOverlay.Update\VRPhoneScreenOverlay.Update.csproj" />
@@ -73,6 +73,10 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app-icon.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <Target Name="PublishHarmonyRuntime" AfterTargets="Publish" Condition="'$(RuntimeIdentifier)' == 'win-x64'">
+    <Exec Command="python &quot;$(MSBuildProjectDirectory)/../VRPhoneScreenOverlay.Harmony/Packaging/prepare_runtime.py&quot; &quot;$(PublishDir)resources/harmony&quot;" />
+  </Target>
 
   <!-- Keep the normal host for existing update clients, and a second native host
        that loads the same application directly from the portable app/ directory. -->

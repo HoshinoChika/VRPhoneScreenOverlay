@@ -29,18 +29,6 @@ public static class Nv12Geometry
         return checked((int)required);
     }
 
-    internal static void CopyRows(ReadOnlySpan<byte> source, int sourceOffset, int pitch,
-        Span<byte> destination, int width, int height, VideoGeometryDiagnostic evidence)
-    {
-        if (sourceOffset < 0 || sourceOffset > source.Length)
-        { throw Failure("MEDIA_NV12_BUFFER_RANGE_INVALID", evidence); }
-        Validate(evidence with { Stride = pitch, Bytes = source.Length - sourceOffset }, allowFinalRowWithoutPadding: true);
-        int packed = Validate(evidence with { Stride = width, Bytes = destination.Length });
-        if (destination.Length < packed) { throw Failure("MEDIA_NV12_FRAME_TRUNCATED", evidence); }
-        for (int row = 0; row < height + height / 2; row++)
-        { source.Slice(checked(sourceOffset + row * pitch), width).CopyTo(destination.Slice(row * width, width)); }
-    }
-
     internal static MediaDecoderException Failure(string reason, VideoGeometryDiagnostic geometry) =>
         new(reason, "解码器返回的画面缓冲布局无效，已停止使用该帧") { Geometry = geometry };
 

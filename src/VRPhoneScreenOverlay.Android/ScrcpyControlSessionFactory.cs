@@ -12,8 +12,14 @@ internal sealed class ScrcpyControlSessionFactory(
     private readonly ScrcpySessionLauncher _launcher = launcher;
     private readonly IAndroidConnectionLogSink _log = log;
 
-    public async ValueTask<IAndroidControlSession> OpenAsync(
-        string? deviceKey,
+    public ValueTask<IAndroidControlSession> OpenAsync(string? deviceKey, CancellationToken cancellationToken) =>
+        OpenCoreAsync(deviceKey, false, cancellationToken);
+
+    public ValueTask<IAndroidControlSession> OpenDesktopAsync(string? deviceKey, CancellationToken cancellationToken) =>
+        OpenCoreAsync(deviceKey, true, cancellationToken);
+
+    private async ValueTask<IAndroidControlSession> OpenCoreAsync(
+        string? deviceKey, bool desktopKeyboard,
         CancellationToken cancellationToken)
     {
         if (!_connection.TryResolveReadyDevice(deviceKey, out ResolvedAndroidDevice device))
@@ -37,19 +43,18 @@ internal sealed class ScrcpyControlSessionFactory(
                 new ScrcpySessionLaunchRequest(
                     device,
                     ScrcpySessionKind.Control,
-                    scid => BuildServerArguments(device.Serial, scid, clipboard is not null),
+                    arguments => AddServerOptions(arguments, clipboard is not null, desktopKeyboard),
                     deadline),
                 cancellationToken)
             .ConfigureAwait(false);
         try
         {
             ScrcpyControlProtocolWriter protocol = new(transport.Stream);
-            _log.TryWrite(new AndroidConnectionLogEntry(
-                DateTimeOffset.UtcNow,
+            _log.TryWrite(
                 "control_connected",
                 AndroidReasonCodes.ControlConnected,
                 "独立手机控制通道已连接",
-                device.DeviceKey));
+                device.DeviceKey);
             return new ScrcpyControlSession(
                 device.DeviceKey,
                 transport,
@@ -82,7 +87,8 @@ internal sealed class ScrcpyControlSessionFactory(
         {
             throw new AndroidConnectionException(
                 AndroidReasonCodes.ControlDisplaySizeTimeout,
-                "读取手机原生显示尺寸超时，未启动触控以避免坐标偏移");
+                "读取手机原生显示尺寸超时，未启动触控以避免坐标偏移")
+            { CommandDiagnostic = result.Diagnostic };
         }
 
         if (!result.Succeeded ||
@@ -90,7 +96,8 @@ internal sealed class ScrcpyControlSessionFactory(
         {
             throw new AndroidConnectionException(
                 AndroidReasonCodes.ControlDisplaySizeFailed,
-                "无法读取手机原生显示尺寸，未启动触控以避免坐标偏移");
+                "无法读取手机原生显示尺寸，未启动触控以避免坐标偏移")
+            { CommandDiagnostic = result.Diagnostic };
         }
 
         _log.TryWrite(new AndroidConnectionLogEntry(
@@ -104,25 +111,16 @@ internal sealed class ScrcpyControlSessionFactory(
         return size;
     }
 
-    private static string[] BuildServerArguments(string serial, int scid, bool clipboard = false) =>
-    [
-        "-s",
-        serial,
-        "shell",
-        $"CLASSPATH={ScrcpyProtocolConstants.DeviceServerPath}",
-        "app_process",
-        "/",
-        "com.genymobile.scrcpy.Server",
-        ScrcpyProtocolConstants.ServerVersion,
-        $"scid={scid:x8}",
-        "log_level=info",
-        "video=false",
-        "audio=false",
-        "control=true",
-        "tunnel_forward=true",
-        clipboard ? "clipboard_autosync=true" : "clipboard_autosync=false",
-        "send_device_meta=false",
-        "send_frame_meta=false",
-        "send_stream_meta=false",
-    ];
+    internal static void AddServerOptions(List<string> arguments, bool clipboard, bool desktopKeyboard)
+    {
+        arguments.Add("video=false");
+        arguments.Add("audio=false");
+        arguments.Add("control=true");
+        arguments.Add(desktopKeyboard ? "desktop_keyboard=true" : "desktop_keyboard=false");
+        arguments.Add("tunnel_forward=true");
+        arguments.Add(clipboard ? "clipboard_autosync=true" : "clipboard_autosync=false");
+        arguments.Add("send_device_meta=false");
+        arguments.Add("send_frame_meta=false");
+        arguments.Add("send_stream_meta=false");
+    }
 }

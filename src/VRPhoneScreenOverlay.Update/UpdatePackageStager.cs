@@ -28,58 +28,22 @@ internal static class UpdatePackageStager
         string? runnerDirectory = null;
         try
         {
-            // Downloading the package is a pure read into a fresh temp file, so a transient
-            // failure may be retried from the start.
-            using HttpResponseMessage response = await OpenPackageAsync(httpClient, release, cancellationToken);
-            long contentLength = response.Content.Headers.ContentLength ?? release.PackageSize;
-            if (contentLength != release.PackageSize || contentLength > maximumPackageBytes)
+            for (int attempt = 1; ; attempt++)
             {
-                throw new UpdateException(
-                    UpdateReasonCodes.PackageSizeInvalid,
-                    "更新包大小与清单不一致");
-            }
-
-            long received = 0;
-            await using (Stream source = await NetworkResponseBody.OpenDownloadAsync(
-                             response.Content, responseIdleTimeout, cancellationToken)
-                             .ConfigureAwait(false))
-            await using (FileStream destination = new(
-                             temporaryDownload,
-                             FileMode.CreateNew,
-                             FileAccess.Write,
-                             FileShare.None,
-                             128 * 1024,
-                             FileOptions.Asynchronous | FileOptions.SequentialScan))
-            {
-                byte[] buffer = new byte[128 * 1024];
-                while (true)
+                using HttpResponseMessage response = await OpenPackageAsync(httpClient, release, cancellationToken).ConfigureAwait(false);
+                try
                 {
-                    int read = await source.ReadAsync(buffer, cancellationToken)
-                        .ConfigureAwait(false);
-                    if (read == 0)
-                    {
-                        break;
-                    }
-
-                    received = checked(received + read);
-                    if (received > release.PackageSize || received > maximumPackageBytes)
-                    {
-                        throw new UpdateException(
-                            UpdateReasonCodes.PackageTooLarge,
-                            "更新包超过允许大小");
-                    }
-
-                    await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken)
-                        .ConfigureAwait(false);
-                    progress?.Report(new UpdateDownloadProgress(received, release.PackageSize));
+                    await DownloadBodyAsync(response, release, maximumPackageBytes, responseIdleTimeout, temporaryDownload,
+                        progress, cancellationToken).ConfigureAwait(false);
+                    break;
                 }
-
-                await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            if (received != release.PackageSize)
-            {
-                throw new UpdateException(UpdateReasonCodes.PackageTruncated, "更新包下载不完整");
+                catch (Exception error) when (attempt == 1 && !cancellationToken.IsCancellationRequested &&
+                    (error is NetworkException { ReasonCode: NetworkReasonCodes.Timeout } ||
+                     error is UpdateException { ReasonCode: UpdateReasonCodes.PackageTruncated or UpdateReasonCodes.PackageReadInterrupted }))
+                {
+                    File.Delete(temporaryDownload);
+                    progress?.Report(new UpdateDownloadProgress(0, release.PackageSize) { RestartReason = ((IReasonCoded)error).ReasonCode });
+                }
             }
 
             string actualHash;
@@ -150,6 +114,70 @@ internal static class UpdatePackageStager
             TryDeleteDirectory(stageDirectory);
             TryDeleteDirectory(runnerDirectory);
             throw;
+        }
+    }
+
+    private static async Task<Stream> OpenBodyAsync(HttpContent content, TimeSpan idleTimeout, CancellationToken token)
+    {
+        try { return await NetworkResponseBody.OpenDownloadAsync(content, idleTimeout, token).ConfigureAwait(false); }
+        catch (Exception error) when (error is IOException or HttpRequestException)
+        { throw new UpdateException(UpdateReasonCodes.PackageReadInterrupted, "更新包连接中断", error); }
+    }
+
+    private static async Task DownloadBodyAsync(HttpResponseMessage response, UpdateRelease release, long maximumPackageBytes,
+        TimeSpan responseIdleTimeout, string temporaryDownload, IProgress<UpdateDownloadProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        long contentLength = response.Content.Headers.ContentLength ?? release.PackageSize;
+        if (contentLength != release.PackageSize || contentLength > maximumPackageBytes)
+        {
+            throw new UpdateException(
+                UpdateReasonCodes.PackageSizeInvalid,
+                "更新包大小与清单不一致");
+        }
+
+        long received = 0;
+        await using (Stream source = await OpenBodyAsync(response.Content, responseIdleTimeout, cancellationToken)
+                         .ConfigureAwait(false))
+        await using (FileStream destination = new(
+                         temporaryDownload,
+                         FileMode.CreateNew,
+                         FileAccess.Write,
+                         FileShare.None,
+                         128 * 1024,
+                         FileOptions.Asynchronous | FileOptions.SequentialScan))
+        {
+            byte[] buffer = new byte[128 * 1024];
+            while (true)
+            {
+                int read;
+                try { read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false); }
+                catch (Exception error) when (error is IOException or HttpRequestException)
+                { throw new UpdateException(UpdateReasonCodes.PackageReadInterrupted, "更新包连接中断", error); }
+                if (read == 0)
+                {
+                    break;
+                }
+
+                received = checked(received + read);
+                if (received > release.PackageSize || received > maximumPackageBytes)
+                {
+                    throw new UpdateException(
+                        UpdateReasonCodes.PackageTooLarge,
+                        "更新包超过允许大小");
+                }
+
+                await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken)
+                    .ConfigureAwait(false);
+                progress?.Report(new UpdateDownloadProgress(received, release.PackageSize));
+            }
+
+            await destination.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (received != release.PackageSize)
+        {
+            throw new UpdateException(UpdateReasonCodes.PackageTruncated, "更新包下载不完整");
         }
     }
 

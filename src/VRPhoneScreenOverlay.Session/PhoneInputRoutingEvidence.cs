@@ -15,7 +15,7 @@ internal sealed class PhoneInputRoutingEvidence
         lock (_gate)
         {
             _received++; _kind = kind.ToString(); _at = DateTimeOffset.UtcNow;
-            if (state != PhoneControlState.Ready && !(state == PhoneControlState.Faulted && kind == PhoneInputCommandKind.WakeScreen))
+            if (state != PhoneControlState.Ready && !(state == PhoneControlState.Faulted && kind is PhoneInputCommandKind.WakeScreen or PhoneInputCommandKind.PointerDown))
             { _notReady++; _decision = "control-not-ready"; return false; }
             bool positioned = kind is PhoneInputCommandKind.PointerDown or PhoneInputCommandKind.PointerMove or
                 PhoneInputCommandKind.PointerUp or PhoneInputCommandKind.PointerCancel or PhoneInputCommandKind.Scroll;

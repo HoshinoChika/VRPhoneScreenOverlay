@@ -47,6 +47,7 @@ public partial class TranslationSettingsView : UserControl
         _serverCheck?.Cancel();
         if (!Visible || _checkServer is null) { return; }
         using var cancellation = new CancellationTokenSource();
+        using var pageHide = new ControlHideSubscription(this, cancellation.Cancel);
         _serverCheck = cancellation;
         serverLamp.ForeColor = UiPalette.TextSecondary;
         builtInState.Text = "正在连接服务器";

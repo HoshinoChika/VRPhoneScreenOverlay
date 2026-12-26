@@ -16,7 +16,7 @@ internal enum ScrcpySessionKind
 internal sealed record ScrcpySessionLaunchRequest(
     ResolvedAndroidDevice Device,
     ScrcpySessionKind Kind,
-    Func<int, IReadOnlyList<string>> BuildServerArguments,
+    Action<List<string>> AddServerOptions,
     OperationDeadline Deadline);
 
 internal readonly record struct ScrcpyDeviceSessionKey(
@@ -58,7 +58,7 @@ internal sealed class ScrcpySessionLauncher
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(request.BuildServerArguments);
+        ArgumentNullException.ThrowIfNull(request.AddServerOptions);
         cancellationToken.ThrowIfCancellationRequested();
 
         string prefix = ReasonCodePrefix(request.Kind);
@@ -110,7 +110,7 @@ internal sealed class ScrcpySessionLauncher
         {
             serverProcess = AdbManagedProcess.Start(
                 _commandRunner.ExecutablePath,
-                EnsurePersistentServerArguments(request.BuildServerArguments(scid)),
+                BuildServerArguments(request.Device.Serial, scid, request.AddServerOptions),
                 diagnostic => _log.TryWrite(new AndroidConnectionLogEntry(DateTimeOffset.UtcNow,
                     "scrcpy_server_output", diagnostic.InputPermissionRefusalObserved
                         ? $"{prefix}_INPUT_PERMISSION_DENIED" : diagnostic.Errors.Any(error => error.Category != "server-warning")
@@ -240,7 +240,7 @@ internal sealed class ScrcpySessionLauncher
             $"{prefix}_SERVER_PUSH",
             $"无法把{ChannelName(kind)}服务发送到手机");
         RemoveStalePushEntries(device.DeviceKey, device.SessionEpoch);
-        WriteLog(
+        _log.TryWrite(
             "scrcpy_server_ready",
             AndroidReasonCodes.ScrcpyServerReady,
             "scrcpy 服务组件已在当前设备会话中就绪",
@@ -288,19 +288,17 @@ internal sealed class ScrcpySessionLauncher
         }
     }
 
-    internal static IReadOnlyList<string> EnsurePersistentServerArguments(
-        IReadOnlyList<string> arguments)
+    internal static IReadOnlyList<string> BuildServerArguments(string serial, int scid, Action<List<string>> addServerOptions)
     {
-        ArgumentNullException.ThrowIfNull(arguments);
-        if (arguments.Contains("cleanup=false", StringComparer.Ordinal))
+        List<string> arguments = new(20)
         {
-            return arguments;
-        }
-
-        List<string> persistentArguments = new(arguments.Count + 1);
-        persistentArguments.AddRange(arguments);
-        persistentArguments.Add("cleanup=false");
-        return persistentArguments;
+            "-s", serial, "shell", $"CLASSPATH={ScrcpyProtocolConstants.DeviceServerPath}",
+            "app_process", "/", "com.genymobile.scrcpy.Server", ScrcpyProtocolConstants.ServerVersion,
+            $"scid={scid:x8}", "log_level=info",
+        };
+        addServerOptions(arguments);
+        if (!arguments.Contains("cleanup=false")) { arguments.Add("cleanup=false"); }
+        return arguments;
     }
 
     private async ValueTask<TcpClient> ConnectSocketAsync(
@@ -325,10 +323,11 @@ internal sealed class ScrcpySessionLauncher
 
             if (serverProcess.HasExited)
             {
+                ServerOutputDiagnostic output = serverProcess.OutputDiagnostic;
                 _log.TryWrite(new AndroidConnectionLogEntry(DateTimeOffset.UtcNow,
                     "scrcpy_server_exit_diagnostic", $"{prefix}_SERVER_EXIT_DIAGNOSTIC",
                     $"手机{channelName}服务建立连接前退出，输出类别和采集状态已保留", device.DeviceKey)
-                { ServerOutput = serverProcess.OutputDiagnostic, ServerSessionId = serverProcess.OutputDiagnostic.SessionId });
+                { ServerOutput = output, ServerSessionId = output.SessionId });
 
                 throw new AndroidConnectionException(
                     $"{prefix}_SERVER_EXITED",
@@ -418,7 +417,7 @@ internal sealed class ScrcpySessionLauncher
                 .ConfigureAwait(false);
             if (!result.Succeeded)
             {
-                WriteLog(
+                _log.TryWrite(
                     "scrcpy_forward_cleanup_failed",
                     $"{ReasonCodePrefix(kind)}_FORWARD_CLEANUP_FAILED",
                     $"手机{ChannelName(kind)}端口转发清理失败",
@@ -427,7 +426,7 @@ internal sealed class ScrcpySessionLauncher
         }
         catch (Exception exception) when (IsExpectedCleanupFailure(exception))
         {
-            WriteLog(
+            _log.TryWrite(
                 "scrcpy_forward_cleanup_failed",
                 $"{ReasonCodePrefix(kind)}_FORWARD_CLEANUP_FAILED",
                 $"手机{ChannelName(kind)}端口转发清理失败",
@@ -446,7 +445,7 @@ internal sealed class ScrcpySessionLauncher
         }
         catch (Exception exception) when (IsExpectedCleanupFailure(exception))
         {
-            WriteLog(
+            _log.TryWrite(
                 "scrcpy_server_cleanup_failed",
                 $"{ReasonCodePrefix(kind)}_SERVER_CLEANUP_FAILED",
                 $"手机{ChannelName(kind)}服务进程停止失败",
@@ -459,7 +458,7 @@ internal sealed class ScrcpySessionLauncher
         }
         catch (Exception exception) when (IsExpectedCleanupFailure(exception))
         {
-            WriteLog(
+            _log.TryWrite(
                 "scrcpy_server_cleanup_failed",
                 $"{ReasonCodePrefix(kind)}_SERVER_CLEANUP_FAILED",
                 $"手机{ChannelName(kind)}服务进程释放失败",
@@ -501,12 +500,12 @@ internal sealed class ScrcpySessionLauncher
     {
         if (result.TimedOut)
         {
-            throw new AndroidConnectionException($"{operation}_TIMEOUT", $"{message}：操作超时");
+            throw new AndroidConnectionException($"{operation}_TIMEOUT", $"{message}：操作超时") { CommandDiagnostic = result.Diagnostic };
         }
 
         if (!result.Succeeded)
         {
-            throw new AndroidConnectionException($"{operation}_FAILED", message);
+            throw new AndroidConnectionException($"{operation}_FAILED", message) { CommandDiagnostic = result.Diagnostic };
         }
     }
 
@@ -526,17 +525,4 @@ internal sealed class ScrcpySessionLauncher
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
-    private void WriteLog(
-        string eventName,
-        string reasonCode,
-        string message,
-        string deviceKey)
-    {
-        _log.TryWrite(new AndroidConnectionLogEntry(
-            DateTimeOffset.UtcNow,
-            eventName,
-            reasonCode,
-            message,
-            deviceKey));
-    }
 }

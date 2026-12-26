@@ -16,6 +16,19 @@ public sealed partial class PhoneClipboardStore : IPhoneClipboardSink, IDisposab
     {
         get { lock (_gate) { return (_revision, _connected, _entries.ToArray()); } }
     }
+    public (long Revision, bool Connected, PhoneClipboardEntry[] Entries)? SnapshotSince(long revision)
+    {
+        lock (_gate) { return revision == _revision ? null : (_revision, _connected, _entries.ToArray()); }
+    }
+    public bool IsLatest(Guid id)
+    {
+        lock (_gate) { return _entries.Count > 0 && _entries[0].Id == id; }
+    }
+    public bool Connected { get { lock (_gate) { return _connected; } } }
+    internal void ClearSource()
+    {
+        lock (_gate) { _entries.Clear(); _connected = false; _revision++; }
+    }
     public void SetConnection(bool connected)
     {
         lock (_gate) { if (_connected != connected) { _connected = connected; _revision++; } }
@@ -47,12 +60,14 @@ public sealed partial class PhoneClipboardStore : IPhoneClipboardSink, IDisposab
         foreach (Match match in UrlPattern().Matches(text))
         {
             string candidate = match.Value.TrimEnd('。', '，', '！', '？', ')', '）', ']', '】', '>', '》', ';', '；');
+            Group escape = match.Groups["escape"];
+            if (escape.Success) { candidate = candidate.Remove(escape.Index - match.Index, 1); }
             if (Uri.TryCreate(candidate, UriKind.Absolute, out Uri? uri) && uri.Scheme is "http" or "https" &&
                 !string.IsNullOrEmpty(uri.Host) && string.IsNullOrEmpty(uri.UserInfo)) { return uri; }
         }
         return null;
     }
-    [GeneratedRegex("https?://[^\\s<>\\\"'“”]+", RegexOptions.IgnoreCase, 100)]
+    [GeneratedRegex("https?(?<escape>\\\\)?://[^\\s<>\\\"'“”]+", RegexOptions.IgnoreCase, 100)]
     private static partial Regex UrlPattern();
     public void Dispose()
     {

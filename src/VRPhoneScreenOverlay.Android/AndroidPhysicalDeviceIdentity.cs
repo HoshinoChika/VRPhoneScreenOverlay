@@ -19,7 +19,7 @@ internal static class AndroidPhysicalDeviceIdentity
         (saved.Transport == AndroidTransport.Usb ? saved.DeviceKey : FromService(saved.ServiceName)) ?? "route:" + saved.DeviceKey;
 
     public static string Current(AdbDeviceRecord device, string? services, ConnectionPreferences preferences) => device.PhysicalDeviceKey ??
-        (device.Transport == AndroidTransport.Usb ? AdbOutputParser.CreateDeviceKey(device.Serial) :
+        (device.Transport == AndroidTransport.Usb ? device.DeviceKey :
             FromService(WirelessAdbEndpoint.TryNormalize(device.Serial, out string endpoint)
                 ? services is null ? null : WirelessAdbEndpoint.FindConnectService(services, endpoint) : device.Serial)) ??
         preferences.Devices.FirstOrDefault(saved => saved.DeviceKey == device.DeviceKey)?.PhysicalDeviceKey ?? "route:" + device.DeviceKey;

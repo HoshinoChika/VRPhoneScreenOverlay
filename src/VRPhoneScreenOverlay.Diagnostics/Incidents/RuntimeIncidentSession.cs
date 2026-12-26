@@ -1,7 +1,9 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Text.Json;
 using VRPhoneScreenOverlay.Contracts;
 
 namespace VRPhoneScreenOverlay.Diagnostics;
@@ -34,16 +36,6 @@ public sealed class RuntimeIncidentSession : IIncidentRecorder, IDisposable
     public event EventHandler? FailureRecorded;
     public string StorageStatus { get; private set; } = "ready";
     public long StorageFailures => Interlocked.Read(ref _storageFailures);
-    internal async ValueTask<bool> SaveFlightAsync(string name, FlightRecord record, CancellationToken token)
-    {
-        try
-        {
-            await IncidentStorage.WriteAsync(Path.Combine(_directory, name), record,
-                FlightJsonContext.Default.FlightRecord, token).ConfigureAwait(false);
-            return true;
-        }
-        catch (Exception error) when (IncidentStorage.IsStorageFailure(error)) { StorageFailed(); return false; }
-    }
     internal async ValueTask<bool> SaveFlightBytesAsync(string name, ReadOnlyMemory<byte> data, bool durable, CancellationToken token)
     {
         try
@@ -94,15 +86,16 @@ public sealed class RuntimeIncidentSession : IIncidentRecorder, IDisposable
         await _writer.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            DiagnosticSanitizer sanitizer = new();
             IncidentCheckpoint safe = checkpoint with
             {
-                Stage = Bound(DiagnosticSanitizer.SanitizeText(checkpoint.Stage), 80),
-                Phase = Bound(DiagnosticSanitizer.SanitizeText(checkpoint.Phase), 40),
-                Backend = checkpoint.Backend is null ? null : Bound(DiagnosticSanitizer.SanitizeText(checkpoint.Backend), 256),
+                Stage = Bound(sanitizer.SanitizeText(checkpoint.Stage), 80),
+                Phase = Bound(sanitizer.SanitizeText(checkpoint.Phase), 40),
+                Backend = checkpoint.Backend is null ? null : Bound(sanitizer.SanitizeText(checkpoint.Backend), 256),
                 Geometry = checkpoint.Geometry is { } geometry ? geometry with
                 {
-                    Stage = Bound(DiagnosticSanitizer.SanitizeText(geometry.Stage ?? "unknown"), 64),
-                    Layout = Bound(DiagnosticSanitizer.SanitizeText(geometry.Layout ?? "unknown"), 64)
+                    Stage = Bound(sanitizer.SanitizeText(geometry.Stage ?? "unknown"), 64),
+                    Layout = Bound(sanitizer.SanitizeText(geometry.Layout ?? "unknown"), 64)
                 } : null,
             };
             IncidentEntry[] entries = [.. _state.Checkpoints.TakeLast(CheckpointCapacity - 1),
@@ -120,7 +113,22 @@ public sealed class RuntimeIncidentSession : IIncidentRecorder, IDisposable
 
     public async Task ArmShutdownAsync()
     {
-        if (Interlocked.Exchange(ref _shutdownArmed, 1) != 0) { return; }
+        if (Interlocked.CompareExchange(ref _shutdownArmed, 1, 0) != 0) { return; }
+        // The external monitor normally enforces the 20 s exit deadline. Even
+        // when the intent cannot be persisted or the monitor is unavailable,
+        // a committed exit must release the single-instance mutex. This thread
+        // needs neither the UI loop nor the thread pool and can only end itself.
+        Thread fallback = new(() =>
+        {
+            Thread.Sleep(TimeSpan.FromSeconds(25));
+            if (Interlocked.CompareExchange(ref _shutdownArmed, 2, 1) == 1)
+            {
+                using Process current = Process.GetCurrentProcess();
+                current.Kill(entireProcessTree: false);
+            }
+        })
+        { IsBackground = true, Name = "VRPhoneScreen committed exit deadline" };
+        fallback.Start();
         IncidentShutdownIntent intent = new(SessionId, _state.ProcessId, _state.ProcessStartTicks, Environment.TickCount64);
         Task write = Task.Run(async () =>
         {
@@ -171,11 +179,14 @@ public sealed class RuntimeIncidentSession : IIncidentRecorder, IDisposable
             _failures = new(_failures.OmittedFailures + (_failures.Failures.Length == 8 ? 1 : 0),
                 [.. _failures.Failures.TakeLast(7), failure]);
             // UTF-8/JSON escaping and long generated method names also obey the byte budget.
-            while (_failures.Failures.Length > 1 &&
-                System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(_failures, IncidentJsonContext.Default.IncidentFailureHistory).Length > IncidentStorage.MaximumBytes)
-            { _failures = new(_failures.OmittedFailures + 1, _failures.Failures[1..]); }
-            await IncidentStorage.WriteAsync(Path.Combine(_directory, "failures.json"), _failures,
-                IncidentJsonContext.Default.IncidentFailureHistory, cancellationToken).ConfigureAwait(false);
+            byte[] data;
+            while (true)
+            {
+                data = JsonSerializer.SerializeToUtf8Bytes(_failures, IncidentJsonContext.Default.IncidentFailureHistory);
+                if (data.Length <= IncidentStorage.MaximumBytes || _failures.Failures.Length == 1) { break; }
+                _failures = new(_failures.OmittedFailures + 1, _failures.Failures[1..]);
+            }
+            await IncidentStorage.WriteBytesAsync(Path.Combine(_directory, "failures.json"), data, cancellationToken).ConfigureAwait(false);
             await AppendTimelineAsync(new(DateTimeOffset.UtcNow, "failure", Failure: failure), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception failure) when (IncidentStorage.IsStorageFailure(failure)) { StorageFailed(); }
@@ -215,13 +226,13 @@ public sealed class RuntimeIncidentSession : IIncidentRecorder, IDisposable
             string path = Path.Combine(_directory, $"timeline-{DateTime.UtcNow:yyyyMMddHH}.jsonl");
             if (File.Exists(path) && new FileInfo(path).Length > 2 * 1024 * 1024)
             { File.Move(path, Path.Combine(_directory, $"timeline-{DateTime.UtcNow:yyyyMMddHH}-{Guid.NewGuid():N}.jsonl")); }
-            byte[] data = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(entry, IncidentJsonContext.Default.IncidentTimelineEntry);
-            // The source-generated context is indented; one compact JSON object per line.
-            using System.Text.Json.JsonDocument document = System.Text.Json.JsonDocument.Parse(data);
-            string line = System.Text.Json.JsonSerializer.Serialize(document.RootElement);
+            ArrayBufferWriter<byte> line = new();
+            using (Utf8JsonWriter json = new(line))
+            { JsonSerializer.Serialize(json, entry, IncidentJsonContext.Default.IncidentTimelineEntry); }
+            line.Write("\n"u8);
             await using FileStream stream = new(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete,
                 4096, FileOptions.Asynchronous | FileOptions.WriteThrough);
-            await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(line + "\n"), token).ConfigureAwait(false);
+            await stream.WriteAsync(line.WrittenMemory, token).ConfigureAwait(false);
         }
         catch (Exception error) when (IncidentStorage.IsStorageFailure(error)) { StorageFailed(); }
     }
@@ -229,6 +240,7 @@ public sealed class RuntimeIncidentSession : IIncidentRecorder, IDisposable
     public void Dispose()
     {
         if (_disposed) { return; }
+        Interlocked.Exchange(ref _shutdownArmed, -1);
         _disposed = true;
         AppDomain.CurrentDomain.UnhandledException -= OnUnhandledException;
         _lease?.Dispose();
@@ -275,6 +287,23 @@ public sealed class RuntimeIncidentSession : IIncidentRecorder, IDisposable
         }
     }
 
+    internal static async Task CopyVerifiedMonitorAsync(Stream source, Stream destination, CancellationToken token)
+    {
+        using IncrementalHash digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = new byte[65536];
+        int read;
+        while ((read = await source.ReadAsync(buffer, token).ConfigureAwait(false)) != 0)
+        {
+            digest.AppendData(buffer, 0, read);
+            await destination.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
+        }
+        await destination.FlushAsync(token).ConfigureAwait(false);
+        destination.Position = 0;
+        byte[] actual = await SHA256.HashDataAsync(destination, token).ConfigureAwait(false);
+        if (!CryptographicOperations.FixedTimeEquals(digest.GetHashAndReset(), actual))
+        { throw new IOException("Monitor copy verification failed."); }
+    }
+
     private async ValueTask StartMonitorCoreAsync(string executable, CancellationToken token)
     {
         string status = "storage-unavailable";
@@ -291,13 +320,7 @@ public sealed class RuntimeIncidentSession : IIncidentRecorder, IDisposable
                     if (source.Length > 64L * 1024 * 1024) { throw new IOException("Monitor executable exceeds capacity."); }
                     await using FileStream destination = new(runner, FileMode.CreateNew, FileAccess.ReadWrite,
                         FileShare.None, 65536, FileOptions.Asynchronous);
-                    await source.CopyToAsync(destination, token).ConfigureAwait(false);
-                    await destination.FlushAsync(token).ConfigureAwait(false);
-                    source.Position = 0;
-                    destination.Position = 0;
-                    byte[] expected = await SHA256.HashDataAsync(source, token).ConfigureAwait(false);
-                    byte[] actual = await SHA256.HashDataAsync(destination, token).ConfigureAwait(false);
-                    if (!CryptographicOperations.FixedTimeEquals(expected, actual)) { throw new IOException("Monitor copy verification failed."); }
+                    await CopyVerifiedMonitorAsync(source, destination, token).ConfigureAwait(false);
                 }
                 ProcessStartInfo start = new()
                 {

@@ -1,44 +1,17 @@
 namespace VRPhoneScreenOverlay.SteamVR;
 
-internal static class OpenVrInteractionGate
+internal readonly record struct OpenVrGrabInput(
+    bool Enabled, bool GripPrimed, bool Hovered, bool ValidPose, bool Pressed, bool PreviouslyPressed)
 {
-    public static bool CanAcceptPhoneButtons(bool phoneHit, bool grabbed) =>
-        phoneHit && !grabbed;
+    public bool ShouldRelease => !Pressed || !ValidPose;
+    private bool CanStart => Enabled && GripPrimed && Hovered && ValidPose && Pressed && !PreviouslyPressed;
 
-    public static bool ShouldEmitPhoneButton(
-        bool acceptsButtons,
-        bool currentPressed,
-        bool previousPressed) =>
-        acceptsButtons && currentPressed && !previousPressed;
-
-    public static bool IsPhoneHit(
-        bool rayIntersectsPhone,
-        bool alreadyGrabbed) =>
-        !alreadyGrabbed && rayIntersectsPhone;
-
-    public static bool IsVisiblePhoneTarget(
-        bool rayIntersectsPhone,
-        bool pointerVisible,
-        bool alreadyGrabbed) =>
-        rayIntersectsPhone && pointerVisible && !alreadyGrabbed;
-
-    public static bool CanStartGrab(
-        bool grabPressed,
-        bool previousGrabPressed,
-        bool alreadyGrabbed,
-        bool visiblePhoneHit,
-        bool controllerPoseValid) =>
-        grabPressed &&
-        !previousGrabPressed &&
-        !alreadyGrabbed &&
-        visiblePhoneHit &&
-        controllerPoseValid;
-
-    public static bool ShouldEndGrab(
-        bool grabPressed,
-        bool alreadyGrabbed,
-        bool controllerPoseValid) =>
-        alreadyGrabbed && (!grabPressed || !controllerPoseValid);
+    public static OpenVrControllerHand? ChooseNewOwner(OpenVrGrabInput left, OpenVrGrabInput right, bool suppressTouch)
+    {
+        if (suppressTouch) { return null; }
+        if (left.CanStart) { return OpenVrControllerHand.Left; }
+        return right.CanStart ? OpenVrControllerHand.Right : null;
+    }
 }
 
 internal sealed class OpenVrPhoneActionSetGate

@@ -7,10 +7,18 @@ internal static class OpenVrUiCanvas
     private const string _characters = "0123456789%×+−›X.";
     private static readonly byte[] _glyphs = LoadGlyphs();
 
-    public static void Pixel(byte[] pixels, int x, int y, uint color, float coverage)
+    public static void Pixel(byte[] pixels, int x, int y, uint color, float coverage, int stride = 360)
     {
-        if (x < 0 || x >= 360 || y < 0 || y >= pixels.Length / 1440) { return; }
-        int offset = (y * 360 + x) * 4;
+        if (x < 0 || x >= stride || y < 0 || y >= pixels.Length / (stride * 4) || coverage <= 0) { return; }
+        int offset = (y * stride + x) * 4;
+        if (coverage >= 1 && (color >> 24) == 255)
+        {
+            pixels[offset] = (byte)((color >> 16) & 255);
+            pixels[offset + 1] = (byte)((color >> 8) & 255);
+            pixels[offset + 2] = (byte)(color & 255);
+            pixels[offset + 3] = 255;
+            return;
+        }
         float alpha = ((color >> 24) / 255f) * coverage;
         float oldAlpha = pixels[offset + 3] / 255f;
         float combined = alpha + oldAlpha * (1 - alpha);
@@ -39,11 +47,45 @@ internal static class OpenVrUiCanvas
 
     public static void Card(byte[] pixels, int x, int y, int width, int height, uint color, int radius = 10)
     {
-        Rounded(pixels, x, y, width, height, radius, UiTheme.BorderSoft);
-        Rounded(pixels, x + 1, y + 1, width - 2, height - 2, radius - 1, color);
+        bool panel = width == OpenVrPhoneMenuLayout.Width;
+        (uint top, uint bottom) = color switch
+        {
+            _ when panel => (0xFF1B2C46u, 0xFF0E172Au),
+            UiTheme.SurfaceRaised => (0xFF283D59u, 0xFF1C2D46u),
+            UiTheme.PrimaryAction or UiTheme.AccentDark => (0xFF2673CEu, 0xFF4057BEu),
+            UiTheme.Surface => (0xFF13223Au, 0xFF0E1B2Eu),
+            _ => (color, color),
+        };
+        for (int row = 0; row < height; row++)
+        {
+            float t = row / (height - 1f);
+            uint fill = Mix(top, bottom, t);
+            uint edge = panel ? Mix(0xFF85C8FF, 0xFF857CDD, t) : Mix(0xFF4E6787, 0xFF2C425F, t);
+            float dy = Math.Max(0, radius - 0.5f - Math.Min(row, height - 1 - row));
+            for (int col = 0; col < width; col++)
+            {
+                float dx = Math.Max(0, radius - 0.5f - Math.Min(col, width - 1 - col));
+                float inset = radius - MathF.Sqrt(dx * dx + dy * dy);
+                float weight = panel ? Math.Clamp(1.8f - inset, 0, 0.86f) + 0.1f * Math.Clamp(1 - inset / 9, 0, 1)
+                    : Math.Clamp(1.5f - inset, 0, 1);
+                Pixel(pixels, x + col, y + row, weight > 0 ? Mix(fill, edge, weight) : fill,
+                    Math.Clamp(inset + 0.5f, 0, 1));
+            }
+        }
     }
 
-    public static void Text(byte[] pixels, string text, int x, int y, float size = 1)
+    private static uint Mix(uint first, uint second, float amount)
+    {
+        int Channel(int shift)
+        {
+            int a = (int)((first >> shift) & 255);
+            int b = (int)((second >> shift) & 255);
+            return a + (int)((b - a) * amount);
+        }
+        return 0xFF000000u | (uint)(Channel(16) << 16 | Channel(8) << 8 | Channel(0));
+    }
+
+    public static void Text(byte[] pixels, string text, int x, int y, float size = 1, uint color = UiTheme.TextPrimary)
     {
         int width = (int)(24 * size);
         int height = (int)(32 * size);
@@ -67,13 +109,16 @@ internal static class OpenVrUiCanvas
                         int start = glyph * 32 * 24;
                         float top = _glyphs[start + y0 * 24 + x0] * (1 - dx) + _glyphs[start + y0 * 24 + x1] * dx;
                         float bottom = _glyphs[start + y1 * 24 + x0] * (1 - dx) + _glyphs[start + y1 * 24 + x1] * dx;
-                        Pixel(pixels, x + col, y + row, UiTheme.TextPrimary, (top * (1 - dy) + bottom * dy) / 255f);
+                        Pixel(pixels, x + col, y + row, color, (top * (1 - dy) + bottom * dy) / 255f);
                     }
                 }
             }
-            x += (int)(18 * size);
+            x += Advance(character, size);
         }
     }
+
+    public static int Advance(char character, float size) =>
+        (int)MathF.Round((character switch { '.' => 6, '%' => 21, '×' => 17, _ => 14 }) * size);
 
     private static byte[] LoadGlyphs()
     {

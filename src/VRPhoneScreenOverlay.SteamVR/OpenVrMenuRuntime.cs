@@ -9,10 +9,10 @@ public static class OpenVrMenuRuntime
     // a restarted server even when the unavailable interval was not observed.
     public static long ReadIdentity()
     {
-        if (!OpenVrRuntimeAvailability.IsRunning()) { return 0; }
         Process[] servers = Process.GetProcessesByName("vrserver");
         try
         {
+            if (!OpenVrRuntimeAvailability.IsInteractiveRuntimeRunning(servers.Length != 0)) { return 0; }
             foreach (Process server in servers)
             {
                 try { return server.StartTime.ToUniversalTime().Ticks; }

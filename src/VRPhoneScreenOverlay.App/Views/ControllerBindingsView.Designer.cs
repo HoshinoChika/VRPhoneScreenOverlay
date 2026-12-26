@@ -5,18 +5,15 @@ namespace VRPhoneScreenOverlay.App.Views;
 partial class ControllerBindingsView
 {
     private System.ComponentModel.IContainer components = null;
+    private SurfacePanel card;
     private Label status;
     private BindingGuideSelectorControl controllerSelector;
-    private ModernButton openBindingsButton;
     private ModernButton restoreBindingsButton;
-    private Label handTitle;
-    private ControllerHandSelectorControl handSelector;
     private ModernButton refreshButton;
-    private ControllerBindingInstructions instructions;
+    private ControllerShortcutEditor instructions;
+    private ModernButton saveKeysButton;
     private TableLayoutPanel guideLayout;
     private SteamVrBindingNotice bindingNotice;
-
-    private ContextHelpIcon controllerSelectorHelp;
 
     protected override void Dispose(bool disposing)
     {
@@ -26,56 +23,42 @@ partial class ControllerBindingsView
 
     private void InitializeComponent()
     {
-        controllerSelectorHelp = new ContextHelpIcon();
-
+        card = new SurfacePanel();
         status = new Label();
         controllerSelector = new BindingGuideSelectorControl();
-        openBindingsButton = new ModernButton();
         restoreBindingsButton = new ModernButton();
-        handTitle = new Label();
-        handSelector = new ControllerHandSelectorControl();
         refreshButton = new ModernButton();
-        instructions = new ControllerBindingInstructions();
+        instructions = new ControllerShortcutEditor();
+        saveKeysButton = new ModernButton();
         guideLayout = new TableLayoutPanel();
         bindingNotice = new SteamVrBindingNotice();
+        card.SuspendLayout();
         guideLayout.SuspendLayout();
         SuspendLayout();
-        // controllerSelectorHelp
-        controllerSelectorHelp.Name = "controllerSelectorHelp";
-        controllerSelectorHelp.Location = new Point(470, 7);
-        controllerSelectorHelp.Size = new Size(22, 22);
-        controllerSelectorHelp.HelpText = UiHelpContent.Bindings;
-        controllerSelectorHelp.TargetLabel = handTitle;
-        controllerSelectorHelp.AccessibleName = "手柄与按键说明说明";
-
-        // openBindingsButton
-        openBindingsButton.Location = new Point(470, 374);
-        openBindingsButton.Size = new Size(112, 38);
-        openBindingsButton.Text = "手柄绑定";
-        openBindingsButton.Icon = UiIcons.Steam;
-        openBindingsButton.Name = "openBindingsButton";
+        // card
+        card.Location = Point.Empty;
+        card.Size = new Size(596, 424);
+        card.SurfaceColor = UiPalette.Surface;
+        card.BorderColor = UiPalette.BorderSoft;
+        card.CornerRadius = 14;
+        card.Name = "card";
         // restoreBindingsButton
-        restoreBindingsButton.Location = new Point(324, 374);
+        restoreBindingsButton.Location = new Point(12, 374);
         restoreBindingsButton.Size = new Size(134, 38);
-        restoreBindingsButton.Text = "恢复默认绑定";
+        restoreBindingsButton.Text = "恢复默认按键";
         restoreBindingsButton.Name = "restoreBindingsButton";
-        // handTitle
-        handTitle.Location = new Point(12, 380);
-        handTitle.Size = new Size(70, 28);
-        handTitle.Text = "惯用手";
-        handTitle.ForeColor = UiPalette.TextPrimary;
-        handTitle.Name = "handTitle";
-        // handSelector
-        handSelector.Location = new Point(84, 374);
-        handSelector.Size = new Size(136, 38);
-        handSelector.Name = "handSelector";
+        saveKeysButton.Location = new Point(446, 374);
+        saveKeysButton.Primary = true;
+        saveKeysButton.Size = new Size(136, 38);
+        saveKeysButton.Name = "saveKeysButton";
+        saveKeysButton.Text = "保存按键";
         // refreshButton
-        refreshButton.Location = new Point(504, 3);
+        refreshButton.Location = new Point(504, 15);
         refreshButton.Size = new Size(78, 30);
         refreshButton.Text = "刷新";
         refreshButton.Name = "refreshButton";
         // controllerSelector
-        controllerSelector.Location = new Point(12, 0);
+        controllerSelector.Location = new Point(12, 12);
         controllerSelector.Size = new Size(480, 36);
         controllerSelector.Name = "controllerSelector";
         // instructions
@@ -89,8 +72,9 @@ partial class ControllerBindingsView
         bindingNotice.Name = "bindingNotice";
         bindingNotice.Visible = false;
         // guideLayout
-        guideLayout.Location = new Point(0, 44);
-        guideLayout.Size = new Size(596, 306);
+        guideLayout.Location = new Point(12, 58);
+        guideLayout.Size = new Size(572, 300);
+        guideLayout.BackColor = UiPalette.Surface;
         guideLayout.ColumnCount = 1;
         guideLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         guideLayout.RowCount = 2;
@@ -100,8 +84,9 @@ partial class ControllerBindingsView
         guideLayout.Controls.Add(instructions, 0, 1);
         guideLayout.Name = "guideLayout";
         // status
-        status.Location = new Point(12, 352);
-        status.Size = new Size(570, 21);
+        status.Location = new Point(152, 370);
+        status.TextAlign = ContentAlignment.MiddleCenter;
+        status.Size = new Size(288, 46);
         status.ForeColor = UiPalette.TextSecondary;
         status.Name = "status";
         // ControllerBindingsView
@@ -109,15 +94,14 @@ partial class ControllerBindingsView
         BackColor = UiPalette.Window;
         Size = new Size(596, 424);
         Name = "ControllerBindingsView";
-        Controls.Add(controllerSelectorHelp);
-        Controls.Add(openBindingsButton);
-        Controls.Add(restoreBindingsButton);
-        Controls.Add(handTitle);
-        Controls.Add(handSelector);
-        Controls.Add(refreshButton);
-        Controls.Add(controllerSelector);
-        Controls.Add(guideLayout);
-        Controls.Add(status);
+        card.Controls.Add(restoreBindingsButton);
+        card.Controls.Add(saveKeysButton);
+        card.Controls.Add(refreshButton);
+        card.Controls.Add(controllerSelector);
+        card.Controls.Add(guideLayout);
+        card.Controls.Add(status);
+        Controls.Add(card);
+        card.ResumeLayout(false);
         guideLayout.ResumeLayout(false);
         ResumeLayout(false);
         PerformLayout();

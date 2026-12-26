@@ -6,9 +6,14 @@ internal sealed class ManagedWirelessRetry
 {
     private readonly Dictionary<string, (int Failures, long NotBefore, long LastAttempt)> _targets = new(StringComparer.Ordinal);
     private long _nextGlobalAttempt;
+    private int _networkChanged;
+
+    // Coalesce address notifications. Only discovery can reset backoff or initiate a connection.
+    internal void NetworkChanged() => Interlocked.Exchange(ref _networkChanged, 1);
 
     internal bool TryBegin(string target, long now)
     {
+        if (Interlocked.Exchange(ref _networkChanged, 0) != 0) { Reset(); }
         if (now < _nextGlobalAttempt || (_targets.TryGetValue(target, out var state) && now < state.NotBefore)) { return false; }
         _nextGlobalAttempt = Add(now, 10000);
         return true;

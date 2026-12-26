@@ -51,12 +51,12 @@ internal static class TranslationPngEncoder
             }
             finally { Array.Clear(sub); Array.Clear(up); }
         }
-        WriteChunk(output, "IDAT", compressed.ToArray());
+        WriteChunk(output, "IDAT", compressed.GetBuffer().AsSpan(0, checked((int)compressed.Length)));
         WriteChunk(output, "IEND", []);
         return output.ToArray();
     }
 
-    private static void WriteChunk(Stream stream, string name, byte[] bytes)
+    private static void WriteChunk(Stream stream, string name, ReadOnlySpan<byte> bytes)
     {
         Span<byte> number = stackalloc byte[4];
         BinaryPrimitives.WriteInt32BigEndian(number, bytes.Length);

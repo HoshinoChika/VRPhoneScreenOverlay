@@ -19,18 +19,11 @@ public static class NetworkResponseBody
         deadline.CancelAfter(timeout);
         try
         {
-            await using Stream source = await content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
-            using MemoryStream buffer = new();
-            byte[] chunk = new byte[8192];
-            int count;
-            while ((count = await source.ReadAsync(chunk, deadline.Token).ConfigureAwait(false)) != 0)
-            {
-                if (buffer.Length + count > MaximumJsonBytes)
-                { throw new NetworkException(NetworkReasonCodes.ResponseTooLarge, "服务返回的内容过大，请稍后重试"); }
-                await buffer.WriteAsync(chunk.AsMemory(0, count), deadline.Token).ConfigureAwait(false);
-            }
+            ReadOnlyMemory<byte> body = await new NetworkResponseBuffer(MaximumJsonBytes).ReadAsync(content, deadline.Token).ConfigureAwait(false);
+            if (body.Length > MaximumJsonBytes)
+            { throw new NetworkException(NetworkReasonCodes.ResponseTooLarge, "服务返回的内容过大，请稍后重试"); }
             deadline.Token.ThrowIfCancellationRequested();
-            return JsonSerializer.Deserialize<T>(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), options);
+            return JsonSerializer.Deserialize<T>(body.Span, options);
         }
         catch (OperationCanceledException exception) when (
             !cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
@@ -71,4 +64,31 @@ public static class NetworkResponseBody
 
     internal static NetworkException BodyTimeout(OperationCanceledException exception) => new(
         NetworkReasonCodes.Timeout, "网络数据等待超时，请稍后重试", inner: exception);
+}
+
+// A caller may reuse the buffer for sequential responses within one operation.
+internal sealed class NetworkResponseBuffer(int maximumBytes)
+{
+    private byte[] _bytes = [];
+
+    public async ValueTask<ReadOnlyMemory<byte>> ReadAsync(HttpContent content, CancellationToken token)
+    {
+        await using Stream stream = await content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        int capacity = maximumBytes + 1;
+        int hint = content.Headers.ContentLength is long size && size >= 0 && size < capacity ? (int)size + 1 : 1024;
+        int length = 0;
+        while (length < capacity)
+        {
+            if (length == _bytes.Length)
+            {
+                int next = Math.Max(hint, length * 2);
+                Array.Resize(ref _bytes, next >= maximumBytes ? capacity : Math.Max(1024, next));
+            }
+            Memory<byte> remaining = _bytes.AsMemory(length);
+            int read = await stream.ReadAtLeastAsync(remaining, remaining.Length, throwOnEndOfStream: false, token).ConfigureAwait(false);
+            length += read;
+            if (read < remaining.Length) { break; }
+        }
+        return _bytes.AsMemory(0, length);
+    }
 }

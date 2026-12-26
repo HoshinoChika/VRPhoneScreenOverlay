@@ -9,6 +9,7 @@ internal static class IncidentEnvironmentCapture
     private static readonly string[] _runtimeNames = ["vrserver", "vrcompositor", "vrmonitor"];
     internal static IncidentEnvironment Capture()
     {
+        DiagnosticSanitizer sanitizer = new();
         List<IncidentDisplayDriver> drivers = [];
         string status = "not-found";
         bool truncated = false;
@@ -40,6 +41,13 @@ internal static class IncidentEnvironmentCapture
             RuntimeInformation.ProcessArchitecture.ToString(), RuntimeInformation.FrameworkDescription,
             Environment.ProcessorCount, status, truncated, drivers.ToArray())
         { SteamVrProcesses = CaptureRuntimeProcesses() };
+
+        string? SafeText(string? value)
+        {
+            if (value is null) { return null; }
+            string safe = sanitizer.SanitizeText(value);
+            return safe[..Math.Min(safe.Length, 128)];
+        }
     }
 
     private static IncidentRuntimeProcess[] CaptureRuntimeProcesses()
@@ -62,12 +70,5 @@ internal static class IncidentEnvironmentCapture
             finally { foreach (Process process in processes) { process.Dispose(); } }
         }
         return result.ToArray();
-    }
-
-    private static string? SafeText(string? value)
-    {
-        if (value is null) { return null; }
-        string safe = DiagnosticSanitizer.SanitizeText(value);
-        return safe.Length <= 128 ? safe : safe[..128];
     }
 }

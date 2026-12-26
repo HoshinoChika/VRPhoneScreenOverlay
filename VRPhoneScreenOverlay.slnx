@@ -5,6 +5,7 @@
     <Project Path="src/VRPhoneScreenOverlay.Contracts/VRPhoneScreenOverlay.Contracts.csproj" />
     <Project Path="src/VRPhoneScreenOverlay.Core/VRPhoneScreenOverlay.Core.csproj" />
     <Project Path="src/VRPhoneScreenOverlay.Diagnostics/VRPhoneScreenOverlay.Diagnostics.csproj" />
+    <Project Path="src/VRPhoneScreenOverlay.Harmony/VRPhoneScreenOverlay.Harmony.csproj" />
     <Project Path="src/VRPhoneScreenOverlay.Input/VRPhoneScreenOverlay.Input.csproj" />
     <Project Path="src/VRPhoneScreenOverlay.Maintenance/VRPhoneScreenOverlay.Maintenance.csproj" />
     <Project Path="src/VRPhoneScreenOverlay.Media/VRPhoneScreenOverlay.Media.csproj" />

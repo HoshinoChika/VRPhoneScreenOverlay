@@ -11,6 +11,7 @@ public partial class SettingsPageView : UserControl
     {
         _savedSettingsScroll = settingsScrollBar.Position;
         _translationPageOpen = true;
+        sectionNavigation.Visible = false;
         settingsViewport.Visible = false;
         settingsScrollBar.Visible = false;
         translationSettings.RefreshApiState();
@@ -23,6 +24,7 @@ public partial class SettingsPageView : UserControl
         if (!_translationPageOpen) { return; }
         _translationPageOpen = false;
         translationSettings.Visible = false;
+        sectionNavigation.Visible = true;
         settingsViewport.Visible = true;
         settingsScrollBar.Visible = true;
         deepSeekButton.Focus();
@@ -60,12 +62,14 @@ public partial class SettingsPageView : UserControl
     }
 
     private OutsideInputCommit? _captureCommit;
+    private const string AutoParseNotice = "自动解析已开启，每条新内容中的首个网址都会发给服务器";
     private ClipboardConfigurationStore? _clipboardConfiguration;
     private bool _syncingClipboard;
     internal void ConfigureClipboard(ClipboardConfigurationStore configuration)
     {
         _clipboardConfiguration = configuration;
         RefreshClipboard();
+        clipboardStatus.Text = autoParseToggle.Checked ? AutoParseNotice : string.Empty;
     }
     private void RefreshClipboard()
     {
@@ -83,7 +87,7 @@ public partial class SettingsPageView : UserControl
         try
         {
             await _clipboardConfiguration.SaveAsync(new(autoCopyToggle.Checked, autoParseToggle.Checked), CancellationToken.None);
-            clipboardStatus.Text = "已生效，仅处理手机新复制的内容";
+            clipboardStatus.Text = autoParseToggle.Checked ? AutoParseNotice : "已生效，仅处理手机新复制的内容";
         }
         catch (Exception) { clipboardStatus.Text = "保存失败，请重试"; }
         finally
@@ -150,20 +154,78 @@ public partial class SettingsPageView : UserControl
     public SettingsPageView()
     {
         InitializeComponent();
+        BindSoftwareData();
+        hardwareBindingsButton.SetBundledApplicationIcon(BundledApplicationIcon.Steam);
         translationSettings.BackRequested += (_, _) => ReturnFromTranslationSettings();
+        VisibleChanged += (_, _) => UpdateStatusPolling();
         Load += (_, _) =>
         {
+            UpdateStatusPolling();
             if (_captureCommit is null && FindForm() is { } form)
             { _captureCommit = new OutsideInputCommit(form, captureRangeInput); }
         };
         Disposed += (_, _) => { _captureCommit?.Dispose(); _captureCommit = null; };
-        foreach (Label label in new[] { status, picoStatus, translationStatus, clipboardStatus, photoSyncStatus })
+        foreach (Label label in new[] { status, hardwareBindingsStatus, picoStatus, translationStatus, clipboardStatus, photoSyncStatus })
         { label.TextChanged += (_, _) => ApplyStatusLayout(); }
+        sectionSelector.SetItems(settingsModules.Controls.Cast<Control>().Select(module => module.AccessibleName!));
+        sectionSelector.SelectionCommitted += (_, _) => JumpToSection(sectionSelector.SelectedIndex);
+        settingsModules.Scroll += (_, _) => ScheduleSectionSync();
+        settingsModules.Layout += (_, _) => ScheduleSectionSync();
+        // Wheel, keyboard focus and programmatic AutoScrollPosition all move the first card.
+        // Defer until WinForms has updated the bounds of every card.
+        card.LocationChanged += (_, _) => ScheduleSectionSync();
         settingsScrollBar.Bind(settingsModules);
         OnViewportSizeChanged(this, EventArgs.Empty);
         buttonResetDisabledToggle.CheckedChanged += (_, _) =>
             buttonResetDisabledToggle.Text = buttonResetDisabledToggle.Checked ? "开启" : "关闭";
     }
+    private bool _sectionSyncPending;
+    private int? _requestedSection;
+
+    internal void JumpToSection(int index)
+    {
+        Control target = settingsModules.Controls[index];
+        int offset = settingsScrollBar.Position + target.Top - settingsModules.Padding.Top;
+        settingsScrollBar.ScrollTo(offset);
+        _requestedSection = index;
+        SyncSection();
+    }
+
+    private void ScheduleSectionSync()
+    {
+        if (_sectionSyncPending || !IsHandleCreated || IsDisposed || Disposing) { return; }
+        _sectionSyncPending = true;
+        BeginInvoke(() =>
+        {
+            _sectionSyncPending = false;
+            if (!IsDisposed && !Disposing && !_translationPageOpen) { SyncSection(); }
+        });
+    }
+
+    private void SyncSection()
+    {
+        int position = settingsScrollBar.Position;
+        int maximum = settingsScrollBar.Maximum;
+        int inset = settingsModules.Padding.Top;
+        if (_requestedSection is int requested)
+        {
+            // Multiple short cards can share the last reachable scroll position.
+            int requestedPosition = Math.Clamp(position + settingsModules.Controls[requested].Top - inset, 0, maximum);
+            if (position == requestedPosition)
+            {
+                if (sectionSelector.SelectedIndex != requested) { sectionSelector.SelectedIndex = requested; }
+                return;
+            }
+            _requestedSection = null;
+        }
+        int index = settingsModules.Controls.Count - 1;
+        if (maximum == 0 || position < maximum)
+        {
+            while (index > 0 && settingsModules.Controls[index].Top > inset) { index--; }
+        }
+        if (sectionSelector.SelectedIndex != index) { sectionSelector.SelectedIndex = index; }
+    }
+
     private bool _arrangingStatus;
     internal void ApplyStatusLayout()
     {
@@ -173,6 +235,7 @@ public partial class SettingsPageView : UserControl
         try
         {
             Arrange(card, status, minimizeToggle.Bottom);
+            Arrange(steamVrModule, hardwareBindingsStatus, hardwareBindingsButton.Bottom, reserveLine: true);
             Arrange(audioModule, picoStatus, picoToggle.Bottom);
             Arrange(translationModule, translationStatus, deepSeekButton.Bottom);
             Arrange(clipboardModule, clipboardStatus, autoParseToggle.Bottom);
@@ -180,19 +243,19 @@ public partial class SettingsPageView : UserControl
         }
         finally { settingsModules.ResumeLayout(true); _arrangingStatus = false; }
 
-        void Arrange(Control module, Label label, int contentBottom)
+        void Arrange(Control module, Label label, int contentBottom, bool reserveLine = false)
         {
             int padding = UiLayoutMetrics.Pixels(this, 12);
             bool hasText = !string.IsNullOrWhiteSpace(label.Text);
-            label.Visible = hasText;
+            label.Visible = hasText || reserveLine;
             label.Top = contentBottom + UiLayoutMetrics.Pixels(this, 8);
-            if (hasText)
+            if (hasText || reserveLine)
             {
-                label.Height = TextRenderer.MeasureText(label.Text, label.Font,
+                label.Height = TextRenderer.MeasureText(hasText ? label.Text : "字", label.Font,
                     new Size(Math.Max(1, label.Width), int.MaxValue),
                     TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
             }
-            module.Height = (hasText ? label.Bottom : contentBottom) + padding;
+            module.Height = (hasText || reserveLine ? label.Bottom : contentBottom) + padding;
         }
     }
 
@@ -203,6 +266,9 @@ public partial class SettingsPageView : UserControl
     internal ModernToggle SteamVrToggle => steamVrToggle;
     internal ModernToggle MinimizeToggle => minimizeToggle;
     internal Label Status => status;
+    internal Label HardwareBindingsStatus => hardwareBindingsStatus;
+    internal ModernButton RestoreHardwareBindingsButton => restoreHardwareBindingsButton;
+    internal ModernButton HardwareBindingsButton => hardwareBindingsButton;
     internal TranslationSettingsView TranslationSettings => translationSettings;
     internal ModernToggle PicoToggle => picoToggle;
     internal ModernToggle ButtonResetDisabledToggle => buttonResetDisabledToggle;
@@ -212,7 +278,21 @@ public partial class SettingsPageView : UserControl
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     internal Func<(string Text, bool Warning)>? StartupStatusProvider { get; set; }
     private (string Text, bool Warning)? _lastStartupStatus;
+    private void UpdateStatusPolling()
+    {
+        if (Disposing || IsDisposed) { return; }
+        bool active = IsHandleCreated && Visible;
+        if (picoTimer.Enabled == active) { return; }
+        picoTimer.Enabled = active;
+        if (active) { RefreshStatus(); }
+    }
+
     private void OnPicoStatusTick(object? sender, EventArgs e)
+    {
+        if (Visible) { RefreshStatus(); }
+    }
+
+    private void RefreshStatus()
     {
         if (_photoSync is not null) { photoSyncStatus.Text = _photoSyncError ?? (_photoSync.Status is "关闭" or "等待新照片" or "已同步，等待新照片" ? string.Empty : _photoSync.Status); }
         RefreshTranslation();

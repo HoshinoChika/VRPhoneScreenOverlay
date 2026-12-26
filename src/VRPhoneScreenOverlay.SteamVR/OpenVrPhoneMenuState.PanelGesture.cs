@@ -3,6 +3,7 @@ namespace VRPhoneScreenOverlay.SteamVR;
 internal sealed partial class OpenVrPhoneMenuState
 {
     private OpenVrMenuTarget _panelGestureTarget;
+    internal OpenVrMenuTarget CapturedTarget => _panelGestureTarget != OpenVrMenuTarget.None ? _panelGestureTarget : CapturedSlider;
     private float _panelStartY;
     private int _panelStartScroll;
     private bool _panelDragging;
@@ -10,39 +11,39 @@ internal sealed partial class OpenVrPhoneMenuState
     private ClipboardPanelHit? _panelClipboard;
     public bool PhoneConnected => Translation?.IsPhoneConnected ?? Clipboard?.IsPhoneConnected ?? !DisconnectedPlaceholder;
 
-    public void SynchronizePhoneConnection()
+    public bool SynchronizePhoneConnection()
     {
-        if (PhoneConnected) { return; }
+        if (PhoneConnected) { return true; }
         ClipboardExpanded = false;
-        _clipboardArmed = null;
         Clipboard?.SetPressed(null);
         if (_panelGestureTarget == OpenVrMenuTarget.ClipboardAction) { _panelGestureTarget = OpenVrMenuTarget.None; }
         _ = Clipboard?.Take();
         _ = Clipboard?.TakeScroll();
+        return false;
     }
 
     private bool ProcessPanelGesture(bool inside, OpenVrMenuTarget target, bool clicked,
-        bool released, float? y, TranslationPanelHit? translation, ClipboardPanelHit? clipboard)
+        bool released, float y, TranslationPanelHit? translation, ClipboardPanelHit? clipboard)
     {
         bool panel = inside && (target == OpenVrMenuTarget.TranslationAction && TranslationVisible ||
-            target == OpenVrMenuTarget.ClipboardAction && ClipboardVisible && PhoneConnected);
-        if (clicked && panel && y.HasValue)
+            target == OpenVrMenuTarget.ClipboardAction && ClipboardVisible);
+        if (clicked && panel)
         {
             _panelGestureTarget = target;
-            _panelStartY = y.Value;
+            _panelStartY = y;
             _panelStartScroll = target == OpenVrMenuTarget.TranslationAction ? Translation?.Frame?.Scroll ?? 0 : Clipboard?.Frame?.Scroll ?? 0;
             _panelTranslation = translation; _panelClipboard = clipboard; _panelDragging = false;
             Translation?.SetPressed(translation); Clipboard?.SetPressed(clipboard);
             return true;
         }
         if (_panelGestureTarget == OpenVrMenuTarget.None) { return false; }
-        if (!panel || target != _panelGestureTarget || !y.HasValue)
+        if (!panel || target != _panelGestureTarget)
         {
             _panelGestureTarget = OpenVrMenuTarget.None;
             Translation?.SetPressed(null); Clipboard?.SetPressed(null);
             return true;
         }
-        float delta = _panelStartY - y.Value;
+        float delta = _panelStartY - y;
         if (Math.Abs(delta) >= 12) { _panelDragging = true; }
         if (_panelDragging)
         {

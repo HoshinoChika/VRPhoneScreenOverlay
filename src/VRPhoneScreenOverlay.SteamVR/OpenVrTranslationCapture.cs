@@ -127,35 +127,16 @@ public sealed class OpenVrTranslationCapture : ITranslationFrameSource
                 int width = Math.Max(1, (int)(crop.Width * scale));
                 int height = Math.Max(1, (int)(crop.Height * scale));
                 byte[] pixels = new byte[checked(width * height * 4)];
-                byte[] sourceRow = new byte[checked((int)description.Width * 4)];
                 try
                 {
                     try
                     {
                         // Notify after GPU readback succeeds, before conversion/PNG work.
                         captured?.Invoke();
-                        for (int row = 0; row < height; row++)
-                        {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            int sourceY = crop.Top + (int)((long)row * crop.Height / height);
-                            Marshal.Copy(mapped.DataPointer + checked((int)(sourceY * mapped.RowPitch)), sourceRow, 0, sourceRow.Length);
-                            for (int column = 0; column < width; column++)
-                            {
-                                int sourceX = (crop.Left + (int)((long)column * crop.Width / width)) * 4;
-                                int target = (row * width + column) * 4;
-                                pixels[target] = sourceRow[sourceX];
-                                pixels[target + 1] = sourceRow[sourceX + 1];
-                                pixels[target + 2] = sourceRow[sourceX + 2];
-                                pixels[target + 3] = 255;
-                            }
-                        }
+                        CopyCapturePixels(mapped.DataPointer, checked((int)mapped.RowPitch), crop, pixelFormat,
+                            pixels, width, height, cancellationToken);
                     }
-                    finally { context.Unmap(staging, 0); Array.Clear(sourceRow); }
-                    if (pixelFormat is Format.B8G8R8A8_UNorm or Format.B8G8R8A8_UNorm_SRgb)
-                    {
-                        for (int index = 0; index < pixels.Length; index += 4)
-                        { (pixels[index], pixels[index + 2]) = (pixels[index + 2], pixels[index]); }
-                    }
+                    finally { context.Unmap(staging, 0); }
                     cancellationToken.ThrowIfCancellationRequested();
                     return new(TranslationPngEncoder.Encode(pixels, width, height), "image/png", DateTimeOffset.UtcNow);
                 }
@@ -163,6 +144,30 @@ public sealed class OpenVrTranslationCapture : ITranslationFrameSource
             }
         }
     }
+
+    internal static unsafe void CopyCapturePixels(nint data, int pitch, (int Left, int Top, int Width, int Height) crop,
+        Format format, Span<byte> pixels, int width, int height, CancellationToken token)
+    {
+        bool bgra = format is Format.B8G8R8A8_UNorm or Format.B8G8R8A8_UNorm_SRgb;
+        int red = bgra ? 2 : 0;
+        int blue = bgra ? 0 : 2;
+        for (int row = 0; row < height; row++)
+        {
+            token.ThrowIfCancellationRequested();
+            int sourceY = crop.Top + (int)((long)row * crop.Height / height);
+            ReadOnlySpan<byte> sourceRow = new((void*)(data + checked(sourceY * pitch + crop.Left * 4)), crop.Width * 4);
+            for (int column = 0; column < width; column++)
+            {
+                int sourceX = (int)((long)column * crop.Width / width) * 4;
+                int target = (row * width + column) * 4;
+                pixels[target] = sourceRow[sourceX + red];
+                pixels[target + 1] = sourceRow[sourceX + 1];
+                pixels[target + 2] = sourceRow[sourceX + blue];
+                pixels[target + 3] = 255;
+            }
+        }
+    }
+
     // Both screenshot paths crop the original eye texture before the output size cap.
     internal static (int Left, int Top, int Width, int Height) GetCaptureRegion(int width, int height, int percent = 65)
     {

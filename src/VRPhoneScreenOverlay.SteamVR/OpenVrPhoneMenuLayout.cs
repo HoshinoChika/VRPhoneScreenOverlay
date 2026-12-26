@@ -10,6 +10,38 @@ internal static class OpenVrPhoneMenuLayout
 {
     public const int Width = 360;
     public const int Height = 640;
+    public const int MinusX = 160;
+    public const int PlusX = 300;
+    public const int StepWidth = 50;
+    public const int StepHeight = 52;
+
+    private static OpenVrMenuTarget StepTarget(float x, OpenVrMenuTarget down, OpenVrMenuTarget up) =>
+        x is >= MinusX and < MinusX + StepWidth ? down : x is >= PlusX and < PlusX + StepWidth ? up : OpenVrMenuTarget.None;
+
+    public const int ResolutionTop = 84;
+    public const int BitrateTop = 156;
+    public const int FrameRateTop = 230;
+    public static int ShellTop(bool encoder) => encoder ? 290 : 82;
+    public const int ShellChoiceWidth = 91;
+    public const int ClassicShellX = MinusX;
+    public const int OrnateShellX = PlusX + StepWidth - ShellChoiceWidth;
+    public static int ShellChoiceTop(bool encoder) => ShellTop(encoder) + 4;
+    public const int DiscardX = 12;
+    public const int DiscardWidth = 124;
+    public const int ApplyX = 148;
+    public const int ApplyWidth = 200;
+    public static int ApplyTop(bool encoder) => ShellTop(encoder) + 70;
+    public const int PhoneSliderY = 140;
+    public const int SliderTop = PhoneSliderY - 20;
+    public const int SliderHeight = 40;
+    public const int KeypadCloseX = 310;
+    public const int KeypadCloseY = 4;
+    public const int KeypadCloseWidth = 44;
+    public const int KeypadCloseHeight = 40;
+    public const int VideoEntryTop = 82;
+    public static int RootControlsOffset(bool encoderAvailable) => encoderAvailable ? 64 : 0;
+    public static int PanelHeight(bool video, bool encoderAvailable, bool motion, bool keypad) =>
+        video ? ApplyTop(encoderAvailable) + 144 : motion ? MotionHeight : (keypad ? 492 : 428) + RootControlsOffset(encoderAvailable);
     public const int MotionHeight = 504;
     public const float DotWidth = 0.056f;
     public const float ControlGap = 0.008f;
@@ -19,17 +51,13 @@ internal static class OpenVrPhoneMenuLayout
     public const float KeypadWidth = 0.26f;
     public const float KeypadAspect = Width / (float)KeypadHeight;
 
-    public static HmdMatrix34_t DotTransform(bool hidden, HmdMatrix34_t phone, float width, float aspect, HmdMatrix34_t head)
+    public static HmdMatrix34_t DotTransform(HmdMatrix34_t phone, float width, float aspect, bool classic = false)
     {
+        var shell = OpenVrPhoneShellGeometry.OuterSize(width, aspect, classic);
         HmdMatrix34_t relative = OpenVrTransformMath.Identity();
-        if (hidden) { relative.m7 = 0.26f; relative.m11 = -0.85f; }
-        else
-        {
-            var shell = OpenVrPhoneShellGeometry.OuterSize(width, aspect);
-            relative.m3 = shell.Width / 2 + ControlGap + DotWidth / 2;
-            relative.m7 = shell.Width / shell.Aspect / 2 - DotWidth / 2;
-        }
-        return OpenVrTransformMath.Multiply(hidden ? head : phone, relative);
+        relative.m3 = shell.Width / 2 + ControlGap + DotWidth / 2;
+        relative.m7 = shell.Width / shell.Aspect / 2 - DotWidth / 2;
+        return OpenVrTransformMath.Multiply(phone, relative);
     }
 
     public static HmdMatrix34_t PanelTransform(HmdMatrix34_t dot)
@@ -40,60 +68,74 @@ internal static class OpenVrPhoneMenuLayout
         return OpenVrTransformMath.Multiply(dot, relative);
     }
 
-    public static HmdMatrix34_t KeypadTransform(HmdMatrix34_t phone, float width, float aspect)
+    public static HmdMatrix34_t KeypadTransform(HmdMatrix34_t phone, float width, float aspect, bool classic = false)
     {
         HmdMatrix34_t relative = OpenVrTransformMath.Identity();
-        relative.m3 = width / 2 + KeypadWidth / 2;
-        relative.m7 = -width / aspect / 2 + KeypadWidth / KeypadAspect / 2;
+        var shell = OpenVrPhoneShellGeometry.OuterSize(width, aspect, classic);
+        float halfHeight = shell.Width / shell.Aspect / 2;
+        relative.m3 = shell.Width / 2 + ControlGap + KeypadWidth / 2;
+        relative.m7 = -halfHeight + KeypadWidth / KeypadAspect / 2;
         // If the phone is very short, keep the keyboard below the sidebar.
-        float menuBottom = width / aspect / 2 - PanelWidth * 564 / Width;
-        relative.m7 = Math.Min(relative.m7, menuBottom - KeypadWidth / KeypadAspect / 2 - 0.008f);
+        float menuBottom = halfHeight - PanelWidth * PanelHeight(false, true, false, true) / Width;
+        relative.m7 = Math.Min(relative.m7, menuBottom - KeypadWidth / KeypadAspect / 2 - ControlGap);
         return OpenVrTransformMath.Multiply(phone, relative);
     }
 
     public static bool InsideDot(float x, float y) =>
         float.IsFinite(x) && float.IsFinite(y) && x is >= 0 and <= 1 && y is >= 0 and <= 1;
 
-    public static bool TryMap(float x, float y, bool keypad, out OpenVrMenuTarget target, out float fraction, bool motion = false, bool video = false)
+    public static bool TryMap(float x, float y, bool keypad, out OpenVrMenuTarget target, out float fraction, bool motion = false, bool video = false, bool encoderAvailable = true)
     {
         target = OpenVrMenuTarget.None;
         fraction = 0;
-        if (!float.IsFinite(x) || !float.IsFinite(y) || x is < 0 or > 1 || y < 0 || y * Height > (motion || video ? MotionHeight : keypad ? 564 : 500)) { return false; }
+        int panelHeight = PanelHeight(video, encoderAvailable, motion, keypad);
+        if (!float.IsFinite(x) || !float.IsFinite(y) || x is < 0 or > 1 || y < 0 || y * Height > panelHeight) { return false; }
         float px = x * Width;
         float py = y * Height;
-        if (!VRPhoneScreenOverlay.Presentation.RoundedPanelGeometry.Contains(px, py, Width, motion || video ? MotionHeight : keypad ? 564 : 500)) { return false; }
+        if (!VRPhoneScreenOverlay.Presentation.RoundedPanelGeometry.Contains(px, py, Width, panelHeight)) { return false; }
         if (video)
         {
             if (py is >= 12 and < 68) { target = OpenVrMenuTarget.VideoBack; }
-            else if (py is >= 100 and < 156 && px >= 170) { target = px < 232 ? OpenVrMenuTarget.ResolutionDown : px >= 294 ? OpenVrMenuTarget.ResolutionUp : OpenVrMenuTarget.None; }
-            else if (py is >= 180 and < 236 && px >= 170) { target = px < 232 ? OpenVrMenuTarget.BitrateDown : px >= 294 ? OpenVrMenuTarget.BitrateUp : OpenVrMenuTarget.None; }
-            else if (py is >= 260 and < 316 && px >= 170) { target = px < 232 ? OpenVrMenuTarget.FrameRateDown : px >= 294 ? OpenVrMenuTarget.FrameRateUp : OpenVrMenuTarget.None; }
-            else if (py is >= 360 and < 416) { target = OpenVrMenuTarget.VideoApply; }
+            else if (encoderAvailable && py is >= ResolutionTop and < ResolutionTop + StepHeight) { target = StepTarget(px, OpenVrMenuTarget.ResolutionDown, OpenVrMenuTarget.ResolutionUp); }
+            else if (encoderAvailable && py is >= BitrateTop and < BitrateTop + StepHeight) { target = StepTarget(px, OpenVrMenuTarget.BitrateDown, OpenVrMenuTarget.BitrateUp); }
+            else if (encoderAvailable && py is >= FrameRateTop and < FrameRateTop + StepHeight) { target = StepTarget(px, OpenVrMenuTarget.FrameRateDown, OpenVrMenuTarget.FrameRateUp); }
+            else if (py >= ShellChoiceTop(encoderAvailable) && py < ShellChoiceTop(encoderAvailable) + StepHeight)
+            {
+                if (px is >= ClassicShellX and < ClassicShellX + ShellChoiceWidth) { target = OpenVrMenuTarget.ClassicShell; }
+                else if (px is >= OrnateShellX and < OrnateShellX + ShellChoiceWidth) { target = OpenVrMenuTarget.OrnateShell; }
+            }
+            else if (py >= ApplyTop(encoderAvailable) && py < ApplyTop(encoderAvailable) + 56)
+            {
+                if (px is >= DiscardX and < DiscardX + DiscardWidth) { target = OpenVrMenuTarget.VideoDiscard; }
+                else if (px is >= ApplyX and < ApplyX + ApplyWidth) { target = OpenVrMenuTarget.VideoApply; }
+            }
             return true;
         }
         if (motion)
         {
             if (py is >= 12 and < 68) { target = OpenVrMenuTarget.MotionBack; }
-            else if (py is >= 80 and < 136 && px >= 170) { target = px < 232 ? OpenVrMenuTarget.MultiplierDown : px >= 294 ? OpenVrMenuTarget.MultiplierUp : OpenVrMenuTarget.None; }
-            else if (py is >= 150 and < 206 && px >= 170) { target = px < 232 ? OpenVrMenuTarget.StrengthDown : px >= 294 ? OpenVrMenuTarget.StrengthUp : OpenVrMenuTarget.None; }
-            else if (py is >= 220 and < 276 && px >= 170) { target = px < 232 ? OpenVrMenuTarget.GravityDown : px >= 294 ? OpenVrMenuTarget.GravityUp : OpenVrMenuTarget.None; }
-            else if (py is >= 290 and < 346 && px >= 170) { target = px < 232 ? OpenVrMenuTarget.FrictionDown : px >= 294 ? OpenVrMenuTarget.FrictionUp : OpenVrMenuTarget.None; }
+            else if (py is >= 80 and < 80 + StepHeight) { target = StepTarget(px, OpenVrMenuTarget.MultiplierDown, OpenVrMenuTarget.MultiplierUp); }
+            else if (py is >= 150 and < 150 + StepHeight) { target = StepTarget(px, OpenVrMenuTarget.StrengthDown, OpenVrMenuTarget.StrengthUp); }
+            else if (py is >= 220 and < 220 + StepHeight) { target = StepTarget(px, OpenVrMenuTarget.GravityDown, OpenVrMenuTarget.GravityUp); }
+            else if (py is >= 290 and < 290 + StepHeight) { target = StepTarget(px, OpenVrMenuTarget.FrictionDown, OpenVrMenuTarget.FrictionUp); }
             else if (py is >= 384 and < 438)
             { target = px < 68 ? OpenVrMenuTarget.ResetModePrevious : px >= 292 ? OpenVrMenuTarget.ResetMode : OpenVrMenuTarget.None; }
             return true;
         }
-        if (py is >= 16 and < 76) { target = OpenVrMenuTarget.PhoneToggle; }
-        else if (py is >= 82 and < 138) { target = OpenVrMenuTarget.VideoSettings; }
-        else if (py is >= 168 and <= 232 && px is >= 8 and <= 352)
+        if (py is >= 16 and < 76) { target = OpenVrMenuTarget.PhoneToggle; return true; }
+        if (encoderAvailable && py is >= VideoEntryTop and < VideoEntryTop + 56)
+        { target = OpenVrMenuTarget.VideoSettings; return true; }
+        py -= RootControlsOffset(encoderAvailable);
+        if (py is >= SliderTop and < SliderTop + SliderHeight && px is >= 8 and <= 352)
         {
             target = OpenVrMenuTarget.Opacity;
             fraction = Math.Clamp((px - 24) / 312, 0, 1);
         }
-        else if (py is >= 234 and < 294) { target = OpenVrMenuTarget.ScreenGuardToggle; }
-        else if (py is >= 298 and < 358) { target = OpenVrMenuTarget.PlayspaceToggle; }
-        else if (py is >= 366 and < 430) { target = OpenVrMenuTarget.FlingToggle; }
-        else if (py is >= 440 and < 482 && px is >= 20 and < 340) { target = px < 236 ? OpenVrMenuTarget.MotionSettings : px >= 244 ? OpenVrMenuTarget.PlayspaceReset : OpenVrMenuTarget.None; }
-        else if (keypad && py is >= 506 and < 562) { target = OpenVrMenuTarget.KeypadToggle; }
+        else if (py is >= 162 and < 222) { target = OpenVrMenuTarget.ScreenGuardToggle; }
+        else if (py is >= 226 and < 286) { target = OpenVrMenuTarget.PlayspaceToggle; }
+        else if (py is >= 294 and < 358) { target = OpenVrMenuTarget.FlingToggle; }
+        else if (py is >= 368 and < 410 && px is >= 20 and < 340) { target = px < 236 ? OpenVrMenuTarget.MotionSettings : px >= 244 ? OpenVrMenuTarget.PlayspaceReset : OpenVrMenuTarget.None; }
+        else if (keypad && py is >= 434 and < 490) { target = OpenVrMenuTarget.KeypadToggle; }
         return true; // Blank areas inside the panel still count as inside, not outside-dismiss.
     }
 
@@ -103,7 +145,9 @@ internal static class OpenVrPhoneMenuLayout
         if (!InsideDot(x, y)) { return false; }
         float px = x * Width;
         float py = y * KeypadHeight;
-        if (py < 48) { target = OpenVrMenuTarget.KeypadToggle; }
+        if (px is >= KeypadCloseX and < KeypadCloseX + KeypadCloseWidth &&
+            py is >= KeypadCloseY and < KeypadCloseY + KeypadCloseHeight)
+        { target = OpenVrMenuTarget.KeypadToggle; }
         else if (py is >= 50 and < 298 && px is >= 20 and < 340)
         {
             int column = (int)((px - 20) / (320f / 3));
@@ -135,18 +179,18 @@ internal static class OpenVrPhoneMenuLayout
     }
 
     public static bool TryIntersectOpacityDrag(HmdMatrix34_t pointer, HmdMatrix34_t panel,
-        out VROverlayIntersectionResults_t hit, out float fraction)
+        out VROverlayIntersectionResults_t hit, out float fraction, int centerY)
     {
         const float dragWidth = 488;
         const float dragHeight = 208;
         float pixel = PanelWidth / Width;
         HmdMatrix34_t offset = OpenVrTransformMath.Identity();
-        offset.m7 = (Height / 2f - 203) * pixel;
+        offset.m7 = (Height / 2f - centerY) * pixel;
         fraction = 0;
         if (!TryIntersect(pointer, OpenVrTransformMath.Multiply(panel, offset), dragWidth * pixel,
                 dragWidth / dragHeight, out hit)) { return false; }
         float x = hit.vUVs.v0 * dragWidth - 64;
-        float y = 203 + dragHeight / 2 - hit.vUVs.v1 * dragHeight;
+        float y = centerY + dragHeight / 2 - hit.vUVs.v1 * dragHeight;
         fraction = Math.Clamp((x - 24) / 312, 0, 1);
         hit.vUVs.v0 = x / Width;
         hit.vUVs.v1 = 1 - y / Height;

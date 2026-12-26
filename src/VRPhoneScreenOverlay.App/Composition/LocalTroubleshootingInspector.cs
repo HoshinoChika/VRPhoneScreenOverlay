@@ -55,6 +55,8 @@ internal sealed class LocalTroubleshootingInspector(IAndroidConnectionService ph
                 if (phone is not IAndroidConnectionInspectionService connectionInspector)
                 { return Result("unavailable", "当前版本无法进行分阶段连接检查。", [new("status", "collection", "connection_inspector_unavailable")]); }
                 AndroidConnectionInspection inspected = await connectionInspector.InspectConnectionAsync(deadline.Token).ConfigureAwait(false);
+                if (inspected.Stages.Count == 0)
+                { return Result("unavailable", "当前连接后端未提供分阶段检查。", [Connection(phone.Snapshot)]); }
                 List<TroubleshootingEvidence> details = [new("connectionMode", "connection_details",
                     $"method={inspected.Method};savedDevices={inspected.SavedDevices};autoConnectDevices={inspected.AutoConnectDevices};savedEndpoint={inspected.SavedEndpointReachability};savedEndpointMayBeStale=true")];
                 foreach (AndroidConnectionInspectionStage stage in inspected.Stages)

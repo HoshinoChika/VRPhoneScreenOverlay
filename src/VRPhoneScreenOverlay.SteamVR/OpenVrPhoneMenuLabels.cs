@@ -23,7 +23,7 @@ internal static class OpenVrPhoneMenuLabels
         if (right >= left) { Draw(pixels, label, centerX - (left + right) / 2, centerY - (top + bottom) / 2); }
     }
 
-    public static void Draw(byte[] pixels, int label, int x, int y)
+    public static void Draw(byte[] pixels, int label, int x, int y, uint color = VRPhoneScreenOverlay.Presentation.UiTheme.TextPrimary)
     {
         for (int row = 0; row < _height; row++)
         {
@@ -33,7 +33,7 @@ internal static class OpenVrPhoneMenuLabels
                 int px = x + column;
                 int py = y + row;
                 if (alpha == 0 || px < 0 || px >= OpenVrPhoneMenuLayout.Width || py < 0 || py >= pixels.Length / 4 / OpenVrPhoneMenuLayout.Width) { continue; }
-                OpenVrUiCanvas.Pixel(pixels, px, py, VRPhoneScreenOverlay.Presentation.UiTheme.TextPrimary, alpha / 255f);
+                OpenVrUiCanvas.Pixel(pixels, px, py, color, alpha / 255f);
             }
         }
     }
@@ -42,7 +42,7 @@ internal static class OpenVrPhoneMenuLabels
     {
         using Stream stream = typeof(OpenVrPhoneMenuLabels).Assembly.GetManifestResourceStream(
             "VRPhoneScreenOverlay.SteamVR.PhoneMenuLabels") ?? throw new InvalidOperationException("Menu label resource missing.");
-        byte[] alpha = new byte[_width * _height * 32];
+        byte[] alpha = new byte[_width * _height * 37];
         stream.ReadExactly(alpha);
         return alpha;
     }

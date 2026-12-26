@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using VRPhoneScreenOverlay.Presentation;
 
 namespace VRPhoneScreenOverlay.App;
 
@@ -33,6 +34,11 @@ public enum UiIcon
     Puzzle,
     ChevronLeft,
     ChevronRight,
+    Desktop,
+    Link,
+    Tune,
+    Pulse,
+    Bolt,
 }
 
 /// <summary>
@@ -41,6 +47,10 @@ public enum UiIcon
 /// </summary>
 internal static class UiIcons
 {
+    public const UiIcon Link = UiIcon.Link;
+    public const UiIcon Tune = UiIcon.Tune;
+    public const UiIcon Pulse = UiIcon.Pulse;
+    public const UiIcon Bolt = UiIcon.Bolt;
     public const UiIcon AppMark = UiIcon.AppMark;
     public const UiIcon Home = UiIcon.Home;
     public const UiIcon Settings = UiIcon.Settings;
@@ -49,6 +59,7 @@ internal static class UiIcons
     public const UiIcon Usb = UiIcon.Usb;
     public const UiIcon Phone = UiIcon.Phone;
     public const UiIcon Video = UiIcon.Video;
+    public const UiIcon Desktop = UiIcon.Desktop;
     public const UiIcon Audio = UiIcon.Audio;
     public const UiIcon Control = UiIcon.Control;
     public const UiIcon Vr = UiIcon.Vr;
@@ -73,7 +84,7 @@ internal static class UiIcons
         UiIcon icon,
         Rectangle bounds,
         Color color,
-        float strokeWidth = 1.9F)
+        float strokeWidth = 1.95F)
     {
         if (icon == UiIcon.None || bounds.Width <= 0 || bounds.Height <= 0)
         {
@@ -85,7 +96,7 @@ internal static class UiIcons
         {
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            const float visualGrid = 21F;
+            const float visualGrid = 23F;
             float scale = Math.Min(bounds.Width, bounds.Height) / visualGrid;
             float offsetX = bounds.X + (bounds.Width / 2F) - (12F * scale);
             float offsetY = bounds.Y + (bounds.Height / 2F) - (12F * scale);
@@ -154,23 +165,32 @@ internal static class UiIcons
                 graphics.DrawLine(pen, 11F, 18.5F, 13F, 18.5F);
                 break;
             case UiIcon.Home:
-                graphics.DrawLines(pen, new PointF[] { new(3.5F, 11F), new(12F, 4F), new(20.5F, 11F) });
-                graphics.DrawLines(pen, new PointF[] { new(5.5F, 10F), new(5.5F, 20F), new(18.5F, 20F), new(18.5F, 10F) });
-                graphics.DrawLines(pen, new PointF[] { new(9.5F, 20F), new(9.5F, 14F), new(14.5F, 14F), new(14.5F, 20F) });
+                graphics.DrawLines(pen, new PointF[] { new(3, 10), new(12, 3), new(21, 10), new(21, 21),
+                    new(15, 21), new(15, 14), new(9, 14), new(9, 21), new(3, 21), new(3, 10) });
                 break;
             case UiIcon.Settings:
-                graphics.DrawEllipse(pen, 8.5F, 8.5F, 7F, 7F);
-                graphics.DrawEllipse(pen, 4F, 4F, 16F, 16F);
-                for (int index = 0; index < 8; index++)
+            case UiIcon.Tune:
+                SettingsGlyph glyph = icon == UiIcon.Settings ? SettingsGlyph.Gear : SettingsGlyph.Tune;
+                foreach (var line in glyph.Lines) { graphics.DrawLine(pen, line.X1, line.Y1, line.X2, line.Y2); }
+                foreach (var ring in glyph.Rings)
                 {
-                    double angle = index * Math.PI / 4D;
-                    float x1 = 12F + ((float)Math.Cos(angle) * 8F);
-                    float y1 = 12F + ((float)Math.Sin(angle) * 8F);
-                    float x2 = 12F + ((float)Math.Cos(angle) * 10F);
-                    float y2 = 12F + ((float)Math.Sin(angle) * 10F);
-                    graphics.DrawLine(pen, x1, y1, x2, y2);
+                    graphics.DrawEllipse(pen, ring.X - ring.Radius, ring.Y - ring.Radius, 2 * ring.Radius, 2 * ring.Radius);
                 }
-
+                break;
+            case UiIcon.Link:
+                graphics.DrawLine(pen, 8.5f, 15.5f, 15.5f, 8.5f);
+                graphics.DrawLine(pen, 10, 7, 13, 4);
+                graphics.DrawArc(pen, 11.55f, 2.55f, 10, 10, 225, 180);
+                graphics.DrawLine(pen, 20, 11, 17, 14);
+                graphics.DrawLine(pen, 7, 10, 4, 13);
+                graphics.DrawArc(pen, 2.45f, 11.45f, 10, 10, 45, 180);
+                graphics.DrawLine(pen, 11, 20, 14, 17);
+                break;
+            case UiIcon.Pulse:
+                graphics.DrawLines(pen, new PointF[] { new(2, 12), new(6, 12), new(9, 4), new(14, 20), new(17, 12), new(22, 12) });
+                break;
+            case UiIcon.Bolt:
+                graphics.DrawPolygon(pen, new PointF[] { new(14, 2), new(4, 14), new(11, 14), new(10, 22), new(20, 10), new(13, 10) });
                 break;
             case UiIcon.Globe:
                 graphics.DrawEllipse(pen, 3F, 3F, 18F, 18F);
@@ -179,9 +199,9 @@ internal static class UiIcons
                 graphics.DrawLine(pen, 3.5F, 15F, 20.5F, 15F);
                 break;
             case UiIcon.Info:
-                graphics.DrawEllipse(pen, 3F, 3F, 18F, 18F);
-                graphics.DrawLine(pen, 12F, 10.5F, 12F, 17F);
-                graphics.DrawEllipse(pen, 11.5F, 6.5F, 1F, 1F);
+                graphics.DrawEllipse(pen, 2.5f, 2.5f, 19, 19);
+                graphics.DrawLine(pen, 12, 11, 12, 16.5f);
+                using (SolidBrush dot = new(pen.Color)) { graphics.FillEllipse(dot, 10.7f, 6.4f, 2.6f, 2.6f); }
                 break;
             case UiIcon.Usb:
                 graphics.DrawLine(pen, 12F, 3F, 12F, 17F);
@@ -198,47 +218,54 @@ internal static class UiIcons
                 graphics.DrawLine(pen, 10F, 5.5F, 14F, 5.5F);
                 graphics.DrawLine(pen, 11F, 18.5F, 13F, 18.5F);
                 break;
+            case UiIcon.Desktop:
+                DrawRoundedRectangle(graphics, pen, 2.5F, 4F, 19F, 13F, 2F);
+                graphics.DrawLine(pen, 12F, 17F, 12F, 20.5F);
+                graphics.DrawLine(pen, 7.5F, 20.5F, 16.5F, 20.5F);
+                break;
             case UiIcon.Video:
-                DrawRoundedRectangle(graphics, pen, 3F, 6F, 13F, 12F, 2.5F);
-                graphics.DrawLines(pen, new PointF[] { new(16F, 10F), new(21F, 7.5F), new(21F, 16.5F), new(16F, 14F) });
+                DrawRoundedRectangle(graphics, pen, 2, 5, 14, 14, 3);
+                graphics.DrawLines(pen, new PointF[] { new(16, 10), new(22, 6.5f), new(22, 17.5f), new(16, 14) });
                 break;
             case UiIcon.Audio:
-                graphics.DrawLines(pen, new PointF[] { new(4F, 10F), new(8F, 10F), new(12F, 6F), new(12F, 18F), new(8F, 14F), new(4F, 14F), new(4F, 10F) });
-                graphics.DrawArc(pen, 12.5F, 8F, 5F, 8F, 285F, 150F);
-                graphics.DrawArc(pen, 12F, 5F, 9F, 14F, 290F, 140F);
+                graphics.DrawPolygon(pen, new PointF[] { new(2.5f, 9), new(6.5f, 9), new(11, 5),
+                    new(11, 19), new(6.5f, 15), new(2.5f, 15) });
+                graphics.DrawBezier(pen, 15, 8.5f, 17.5f, 10, 17.5f, 14, 15, 15.5f);
+                graphics.DrawBezier(pen, 18, 5.5f, 22.5f, 9, 22.5f, 15, 18, 18.5f);
                 break;
             case UiIcon.Control:
                 using (GraphicsPath controller = new())
                 {
-                    controller.AddBezier(4F, 10F, 5F, 6F, 8F, 6F, 10F, 8F);
-                    controller.AddLine(10F, 8F, 14F, 8F);
-                    controller.AddBezier(14F, 8F, 16F, 6F, 19F, 6F, 20F, 10F);
-                    controller.AddLine(20F, 10F, 21F, 16F);
-                    controller.AddBezier(21F, 16F, 21.5F, 19F, 18.5F, 20F, 17F, 18F);
-                    controller.AddLine(17F, 18F, 14.5F, 15.5F);
-                    controller.AddLine(14.5F, 15.5F, 9.5F, 15.5F);
-                    controller.AddLine(9.5F, 15.5F, 7F, 18F);
-                    controller.AddBezier(7F, 18F, 5.5F, 20F, 2.5F, 19F, 3F, 16F);
+                    controller.AddBezier(7, 6, 4, 6, 3, 9, 2, 16);
+                    controller.AddBezier(2, 16, 1.5f, 20.5f, 5, 20, 8, 16);
+                    controller.AddLine(8, 16, 16, 16);
+                    controller.AddBezier(16, 16, 19, 20, 22.5f, 20.5f, 22, 16);
+                    controller.AddBezier(22, 16, 21, 9, 20, 6, 17, 6);
                     controller.CloseFigure();
                     graphics.DrawPath(pen, controller);
                 }
-
-                graphics.DrawLine(pen, 7F, 11.5F, 11F, 11.5F);
-                graphics.DrawLine(pen, 9F, 9.5F, 9F, 13.5F);
-                graphics.DrawEllipse(pen, 15F, 10F, 1F, 1F);
-                graphics.DrawEllipse(pen, 17.5F, 12.5F, 1F, 1F);
+                graphics.DrawLine(pen, 6, 11, 10, 11);
+                graphics.DrawLine(pen, 8, 9, 8, 13);
+                using (SolidBrush keys = new(pen.Color))
+                {
+                    graphics.FillEllipse(keys, 14, 11, 2.2f, 2.2f);
+                    graphics.FillEllipse(keys, 17, 8.5f, 2.2f, 2.2f);
+                }
                 break;
             case UiIcon.Vr:
             case UiIcon.SteamVr:
                 using (GraphicsPath headset = new())
                 {
-                    headset.AddLines(new PointF[] { new(3F, 9F), new(4.5F, 17F), new(9F, 18F), new(11F, 14F), new(13F, 14F), new(15F, 18F), new(19.5F, 17F), new(21F, 9F) });
-                    headset.AddBezier(21F, 9F, 18F, 6F, 6F, 6F, 3F, 9F);
+                    headset.AddArc(2, 5, 7, 7, 180, 90);
+                    headset.AddArc(15, 5, 7, 7, 270, 90);
+                    headset.AddArc(15, 12, 7, 7, 0, 90);
+                    headset.AddLines(new PointF[] { new(16, 19), new(12, 15), new(8, 19) });
+                    headset.AddArc(2, 12, 7, 7, 90, 90);
                     headset.CloseFigure();
                     graphics.DrawPath(pen, headset);
                 }
-
-                graphics.DrawLine(pen, 5F, 10F, 19F, 10F);
+                graphics.DrawLine(pen, 6.5f, 11, 8, 11);
+                graphics.DrawLine(pen, 16, 11, 17.5f, 11);
                 break;
             case UiIcon.Download:
             case UiIcon.Upload:

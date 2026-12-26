@@ -18,7 +18,8 @@ public interface IAndroidWirelessConnectionService
 // One user operation at a time, zero pending requests (reject while busy).
 // Pairing runs separately from discovery and the real-time media/control queues.
 internal sealed class WirelessAdbConnector(
-    Func<CancellationToken, ValueTask<IAdbCommandRunner>> createRunner, TimeSpan? qrLifetime = null) : IAsyncDisposable
+    Func<CancellationToken, ValueTask<IAdbCommandRunner>> createRunner, TimeSpan? qrLifetime = null,
+    Func<string, CancellationToken, ValueTask<string>>? discoverLan = null) : IAsyncDisposable
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _stop = new();
@@ -89,11 +90,6 @@ internal sealed class WirelessAdbConnector(
             AdbCommandResult result = await _runner.RunAsync(
                 [command, normalized], TimeSpan.FromSeconds(20), linked.Token,
                 operation is WirelessAdbOperation.Pair or WirelessAdbOperation.PairQr ? pairingCode : null).ConfigureAwait(false);
-            if (result.TimedOut)
-            {
-                return new(false, "WIRELESS_TIMEOUT", "操作超时：请检查同一局域网、无线调试开关及端口，再重试");
-            }
-
             // adb connect may exit 0 while reporting a failed connection.
             string output = result.StandardOutput.Trim();
             const string pairingPrompt = "Enter pairing code:";
@@ -102,7 +98,7 @@ internal sealed class WirelessAdbConnector(
             {
                 output = output[pairingPrompt.Length..].TrimStart();
             }
-            bool accepted = result.Succeeded && operation switch
+            bool accepted = !result.TimedOut && result.Succeeded && operation switch
             {
                 WirelessAdbOperation.Pair or WirelessAdbOperation.PairQr => output.StartsWith("Successfully paired to ", StringComparison.OrdinalIgnoreCase),
                 WirelessAdbOperation.Connect => output.StartsWith("connected to ", StringComparison.OrdinalIgnoreCase) ||
@@ -111,6 +107,14 @@ internal sealed class WirelessAdbConnector(
             };
             if (!accepted)
             {
+                if (operation != WirelessAdbOperation.Disconnect && WirelessLanDiscovery.RouteMismatch(normalized))
+                {
+                    return new(false, "WIRELESS_ROUTE_MISMATCH", WirelessLanDiscovery.RouteHint);
+                }
+                if (result.TimedOut)
+                {
+                    return new(false, "WIRELESS_TIMEOUT", "操作超时：请检查同一局域网、无线调试开关及端口，再重试");
+                }
                 return new(false, "WIRELESS_REJECTED", operation is WirelessAdbOperation.Pair or WirelessAdbOperation.PairQr
                     ? "配对失败：请重新打开配对码窗口，核对配对端口与六位码"
                     : "连接操作失败：请核对无线调试主页的连接端口、网络和授权状态");
@@ -166,7 +170,10 @@ internal sealed class WirelessAdbConnector(
     private async ValueTask<string[]> DiscoverAsync(string type, string? name, string? host, CancellationToken cancellationToken)
     {
         AdbCommandResult result = await _runner!.RunAsync(["mdns", "services"], TimeSpan.FromSeconds(3), cancellationToken).ConfigureAwait(false);
-        return result.Succeeded ? WirelessAdbEndpoint.FindServices(result.StandardOutput, type, name, host) : [];
+        string[] found = result.Succeeded ? WirelessAdbEndpoint.FindServices(result.StandardOutput, type, name, host) : [];
+        if (found.Length != 0 || discoverLan is null) { return found; }
+        string services = await discoverLan(type, cancellationToken).ConfigureAwait(false);
+        return WirelessAdbEndpoint.FindServices(services, type, name, host);
     }
 
     public async ValueTask DisposeAsync()

@@ -23,7 +23,7 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
 {
     public const int ReliableQueueCapacity = 64;
     private readonly object _gate = new();
-    // 64 reliable entries + one terminal. Reserved termination preserves earlier
+    // 64 shared reliable entries + one reserved terminal per hand. Reserved termination preserves earlier
     // pointer order; termination can preempt buttons only after its Down is sent.
     // A queued Down keeps its earlier commands. Later Down admission is blocked.
     private readonly LinkedList<QueuedCommand> _reliable = new();
@@ -34,11 +34,19 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
     private readonly Action<InputDispatchDiagnostic>? _onFault;
     private readonly Task _worker, _watchdog;
     private Task? _disposeTask;
-    private QueuedCommand? _latestMove, _terminal, _inFlight;
+    // The sender remains single-owner. Each hand retains only its latest MOVE.
+    private readonly PointerState _right = new(), _left = new();
+    private sealed class PointerState
+    {
+        internal QueuedCommand? LatestMove, Terminal;
+        internal PhoneInputCommand? Active;
+        internal bool GestureOpen;
+        internal long LogicalPointer;
+    }
+
+    private PointerState Pointer(long id) => id == PhoneTouchPointer.Left ? _left : _right;
+    private QueuedCommand? _inFlight;
     private long _inFlightAt;
-    private PhoneInputCommand? _activePointer;
-    private bool _gestureOpen;
-    private long _logicalPointer;
     private long _largestSequence;
     private long _sentCommands, _replacedMoves, _rejected, _reserved, _coalesced, _droppedMoves, _terminalAttempts, _terminalWrites;
     private long _discardedReliable, _discardedTerminals;
@@ -80,6 +88,10 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
         _watchdog = WatchAsync(_stopSource.Token);
     }
 
+    // The session owner classifies the first failed operation. Historical server
+    // output and subsequent cleanup errors are reported separately.
+    public InputDispatchException? Failure { get { lock (_gate) { return _fault; } } }
+
     public PhoneInputDispatcherSnapshot Snapshot
     {
         get
@@ -88,9 +100,9 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
             {
                 return new(_sentCommands, _replacedMoves, _reliable.Count, _lastQueueDelay, _fault is not null)
                 {
-                    Details = new(ReliableQueueCapacity, _reliable.Count, _terminal is null ? 0 : 1,
+                    Details = new(ReliableQueueCapacity, _reliable.Count, (_right.Terminal is null ? 0 : 1) + (_left.Terminal is null ? 0 : 1),
                     _rejected, _reserved, _coalesced, _droppedMoves, _terminalAttempts, _terminalWrites, _termination,
-                    _pointerUnconfirmed || _activePointer is not null || _inFlight?.Command.Kind == PhoneInputCommandKind.PointerDown,
+                    _pointerUnconfirmed || _right.Active is not null || _left.Active is not null || _inFlight?.Command.Kind == PhoneInputCommandKind.PointerDown,
                     _inFlight?.Command.Kind.ToString(), _fault?.ReasonCode, _failureType, _failureHResult, _workerCompleted)
                     {
                         SecondaryFailureType = _secondaryFailureType,
@@ -119,46 +131,51 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
             if (_fault is not null) { return ValueTask.FromException(_fault); }
             if (_stopping) { return Reject("PHONE_INPUT_STOPPING"); }
             _largestSequence = Math.Max(_largestSequence, command.Sequence);
+            PointerState pointer = Pointer(command.PointerId);
             bool terminal = IsTerminal(command.Kind);
             if (command.Kind == PhoneInputCommandKind.PointerMove)
             {
-                if (!_gestureOpen || command.PointerId != _logicalPointer) { _droppedMoves++; return ValueTask.CompletedTask; }
-                if (_latestMove is not null) { _replacedMoves++; }
-                _latestMove = new(command, null);
+                if (!pointer.GestureOpen || command.PointerId != pointer.LogicalPointer) { _droppedMoves++; return ValueTask.CompletedTask; }
+                if (pointer.LatestMove is { } pending)
+                {
+                    pending.Command = command;
+                    _replacedMoves++;
+                }
+                else { pointer.LatestMove = new(command, null); }
                 _acceptedMoves++; _lastAcceptedSequence = command.Sequence;
                 TryWake();
                 return ValueTask.CompletedTask;
             }
-            if (command.Kind == PhoneInputCommandKind.PointerDown && (_gestureOpen || _terminal is not null))
+            if (command.Kind == PhoneInputCommandKind.PointerDown && (pointer.GestureOpen || pointer.Terminal is not null))
             { return Reject("PHONE_INPUT_GESTURE_BUSY"); }
-            if (terminal && _gestureOpen && command.PointerId != _logicalPointer) { return Reject("PHONE_INPUT_POINTER_MISMATCH"); }
-            if (terminal && _terminal is not null)
+            if (terminal && pointer.GestureOpen && command.PointerId != pointer.LogicalPointer) { return Reject("PHONE_INPUT_POINTER_MISMATCH"); }
+            if (terminal && pointer.Terminal is not null)
             {
-                if (_terminal.Command.PointerId != command.PointerId) { return Reject("PHONE_INPUT_TERMINAL_BUSY"); }
+                if (pointer.Terminal.Command.PointerId != command.PointerId) { return Reject("PHONE_INPUT_TERMINAL_BUSY"); }
                 _coalesced++;
                 _acceptedReliable++; _lastAcceptedSequence = command.Sequence;
-                if (command.Kind == PhoneInputCommandKind.PointerCancel && _terminal.Command.Kind != PhoneInputCommandKind.PointerCancel)
-                { _terminal = _terminal with { Command = command }; }
-                return WaitFor(_terminal.Completion!.Task, cancellationToken);
+                if (command.Kind == PhoneInputCommandKind.PointerCancel && pointer.Terminal.Command.Kind != PhoneInputCommandKind.PointerCancel)
+                { pointer.Terminal.Command = command; }
+                return WaitFor(pointer.Terminal.Completion!.Task, cancellationToken);
             }
             if (!terminal && _reliable.Count >= ReliableQueueCapacity) { return Reject("PHONE_INPUT_QUEUE_FULL"); }
             QueuedCommand queued = new(command, new(TaskCreationOptions.RunContinuationsAsynchronously));
             if (terminal)
             {
-                if (_latestMove is not null)
+                if (pointer.LatestMove is not null)
                 {
-                    if (_reliable.Count < ReliableQueueCapacity - 1) { _reliable.AddLast(_latestMove); }
+                    if (_reliable.Count < ReliableQueueCapacity - 1) { _reliable.AddLast(pointer.LatestMove); }
                     else { _replacedMoves++; _droppedMoves++; }
-                    _latestMove = null;
+                    pointer.LatestMove = null;
                 }
-                _gestureOpen = false;
-                if (_reliable.Count == ReliableQueueCapacity) { _terminal = queued; _reserved++; }
+                pointer.GestureOpen = false;
+                if (_reliable.Count == ReliableQueueCapacity) { pointer.Terminal = queued; _reserved++; }
                 else { _reliable.AddLast(queued); }
             }
             else
             {
                 _reliable.AddLast(queued);
-                if (command.Kind == PhoneInputCommandKind.PointerDown) { _gestureOpen = true; _logicalPointer = command.PointerId; }
+                if (command.Kind == PhoneInputCommandKind.PointerDown) { pointer.GestureOpen = true; pointer.LogicalPointer = command.PointerId; }
             }
             completion = queued.Completion!.Task;
             _acceptedReliable++; _lastAcceptedSequence = command.Sequence;
@@ -177,7 +194,7 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
     {
         lock (_gate)
         {
-            _disposed = true; _stopping = true; _gestureOpen = false;
+            _disposed = true; _stopping = true; _left.GestureOpen = _right.GestureOpen = false;
             DropPending(cancel: true);
             TryWake();
         }
@@ -220,36 +237,32 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
                             _lastQueueDelay = Math.Max(0, (DateTimeOffset.UtcNow - queued.Command.CreatedAt).TotalMilliseconds);
                             if (!_aborted)
                             {
+                                PointerState pointer = Pointer(queued.Command.PointerId);
                                 if (result.PointerTerminated)
                                 {
-                                    _activePointer = null; _termination = "sent-by-geometry";
-                                    // A later accepted Down owns the logical gesture and its latest MOVE.
-                                    if (queued.Command.Kind != PhoneInputCommandKind.PointerDown &&
-                                        !_reliable.Any(item => item.Command.Kind == PhoneInputCommandKind.PointerDown))
-                                    {
-                                        _gestureOpen = false;
-                                        if (_latestMove is not null) { _latestMove = null; _droppedMoves++; }
-                                    }
+                                    GeometryTerminated(_left, queued.Command);
+                                    GeometryTerminated(_right, queued.Command);
+                                    _termination = "sent-by-geometry";
                                 }
                                 if (result.Written)
                                 {
-                                    if (queued.Command.Kind == PhoneInputCommandKind.PointerDown) { _activePointer = queued.Command; _termination = "active"; }
-                                    else if (queued.Command.Kind == PhoneInputCommandKind.PointerMove && _activePointer is not null) { _activePointer = queued.Command; }
-                                    else if (IsTerminal(queued.Command.Kind)) { _activePointer = null; _termination = "sent"; }
+                                    if (queued.Command.Kind == PhoneInputCommandKind.PointerDown) { pointer.Active = queued.Command; _termination = "active"; }
+                                    else if (queued.Command.Kind == PhoneInputCommandKind.PointerMove && pointer.Active is not null) { pointer.Active = queued.Command; }
+                                    else if (IsTerminal(queued.Command.Kind)) { pointer.Active = null; _termination = "sent"; }
                                 }
                                 else if (IsTerminal(queued.Command.Kind))
                                 {
-                                    _termination = _activePointer is null ? "already-terminated" : "active";
-                                    if (_activePointer is { } active && _terminal is null &&
-                                        !_reliable.Any(item => IsTerminal(item.Command.Kind) || item.Command.Kind == PhoneInputCommandKind.PointerDown))
-                                    { _gestureOpen = true; _logicalPointer = active.PointerId; }
+                                    _termination = pointer.Active is null ? "already-terminated" : "active";
+                                    if (pointer.Active is { } active && pointer.Terminal is null &&
+                                        !_reliable.Any(item => item.Command.PointerId == queued.Command.PointerId && (IsTerminal(item.Command.Kind) || item.Command.Kind == PhoneInputCommandKind.PointerDown)))
+                                    { pointer.GestureOpen = true; pointer.LogicalPointer = active.PointerId; }
                                 }
                                 if (result.SuppressionReason is not null && queued.Command.Kind == PhoneInputCommandKind.PointerDown &&
-                                    !_reliable.Any(item => item.Command.Kind == PhoneInputCommandKind.PointerDown))
+                                    !HasPendingDown(pointer))
                                 {
-                                    _gestureOpen = false;
-                                    if (_latestMove is not null) { _latestMove = null; _droppedMoves++; }
-                                    if (_activePointer is null) { _termination = "suppressed"; }
+                                    pointer.GestureOpen = false;
+                                    if (pointer.LatestMove is not null) { pointer.LatestMove = null; _droppedMoves++; }
+                                    if (pointer.Active is null) { _termination = "suppressed"; }
                                 }
                             }
                             if (result.Written && IsTerminal(queued.Command.Kind)) { _terminalWrites++; }
@@ -273,6 +286,23 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
         finally { lock (_gate) { _inFlight = null; _workerCompleted = true; } }
     }
 
+    private bool HasPendingDown(PointerState pointer) =>
+        _reliable.Any(item => item.Command.Kind == PhoneInputCommandKind.PointerDown && Pointer(item.Command.PointerId) == pointer);
+
+    private void GeometryTerminated(PointerState pointer, PhoneInputCommand current)
+    {
+        pointer.Active = null;
+        if ((current.Kind == PhoneInputCommandKind.PointerDown && Pointer(current.PointerId) == pointer) || HasPendingDown(pointer)) { return; }
+        pointer.GestureOpen = false;
+        if (pointer.LatestMove is not null) { pointer.LatestMove = null; _droppedMoves++; }
+    }
+
+    private static PointerState? Older(PointerState right, QueuedCommand? first, PointerState left, QueuedCommand? second)
+    {
+        if (first is null) { return second is null ? null : left; }
+        return second is null || first.Command.Sequence <= second.Command.Sequence ? right : left;
+    }
+
     private bool TryTake(out QueuedCommand queued)
     {
         lock (_gate)
@@ -281,7 +311,7 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
             if (_aborted || _fault is not null) { return false; }
             if (_stopping)
             {
-                if (_activePointer is not { } active) { return false; }
+                if ((_right.Active ?? _left.Active) is not { } active) { return false; }
                 queued = new(active with
                 {
                     Sequence = _largestSequence < long.MaxValue ? _largestSequence + 1 : long.MaxValue,
@@ -289,16 +319,20 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
                     CreatedAt = DateTimeOffset.UtcNow
                 }, null, true);
             }
-            else if (_terminal is not null)
+            else if (Older(_right, _right.Terminal, _left, _left.Terminal) is { } reserved)
             {
                 LinkedListNode<QueuedCommand>? pointer = _reliable.First;
-                if (_activePointer is not null)
-                { while (pointer is not null && !IsPointer(pointer.Value.Command.Kind)) { pointer = pointer.Next; } }
+                if (reserved.Active is not null)
+                {
+                    while (pointer is not null && (!IsPointer(pointer.Value.Command.Kind) ||
+                        pointer.Value.Command.Sequence > reserved.Terminal!.Command.Sequence)) { pointer = pointer.Next; }
+                }
                 if (pointer is not null) { queued = pointer.Value; _reliable.Remove(pointer); }
-                else { queued = _terminal; _terminal = null; }
+                else { queued = reserved.Terminal!; reserved.Terminal = null; }
             }
             else if (_reliable.First is { } first) { queued = first.Value; _reliable.RemoveFirst(); }
-            else if (_latestMove is not null) { queued = _latestMove; _latestMove = null; }
+            else if (Older(_right, _right.LatestMove, _left, _left.LatestMove) is { } moving)
+            { queued = moving.LatestMove!; moving.LatestMove = null; }
             else { return false; }
             _inFlight = queued;
             _inFlightAt = Stopwatch.GetTimestamp();
@@ -345,9 +379,9 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
                 _failureHResult = error.InnerException?.HResult ?? error.HResult;
             }
             else { _secondaryFailureType = error.InnerException?.GetType().FullName ?? error.GetType().FullName; _secondaryFailureHResult = error.InnerException?.HResult ?? error.HResult; }
-            if (_activePointer is not null || _inFlight?.Command.Kind == PhoneInputCommandKind.PointerDown || _termination == "sending")
+            if (_left.Active is not null || _right.Active is not null || _inFlight?.Command.Kind == PhoneInputCommandKind.PointerDown || _termination == "sending")
             { _termination = "unconfirmed"; _pointerUnconfirmed = true; }
-            _activePointer = null; _gestureOpen = false; _stopping = true;
+            _left.Active = _right.Active = null; _left.GestureOpen = _right.GestureOpen = false; _stopping = true;
             _inFlight?.Completion?.TrySetException(_fault);
             DropPending(cancel: false);
             shouldAbort = abort && !_aborted;
@@ -369,7 +403,8 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
 
     private void DropPending(bool cancel)
     {
-        if (_latestMove is not null) { _latestMove = null; _droppedMoves++; }
+        DropPointer(_right, cancel);
+        DropPointer(_left, cancel);
         foreach (QueuedCommand pending in _reliable)
         {
             if (pending.Command.Kind == PhoneInputCommandKind.PointerMove) { _droppedMoves++; }
@@ -378,9 +413,14 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
             if (cancel) { pending.Completion?.TrySetCanceled(); } else { pending.Completion?.TrySetException(_fault!); }
         }
         _reliable.Clear();
-        if (_terminal is not null) { _discardedTerminals++; }
-        if (cancel) { _terminal?.Completion?.TrySetCanceled(); } else { _terminal?.Completion?.TrySetException(_fault!); }
-        _terminal = null;
+    }
+
+    private void DropPointer(PointerState pointer, bool cancel)
+    {
+        if (pointer.LatestMove is not null) { pointer.LatestMove = null; _droppedMoves++; }
+        if (pointer.Terminal is not null) { _discardedTerminals++; }
+        if (cancel) { pointer.Terminal?.Completion?.TrySetCanceled(); } else { pointer.Terminal?.Completion?.TrySetException(_fault!); }
+        pointer.Terminal = null;
     }
     private void RequestCancellation() { lock (_gate) { if (!_stopSource.IsCancellationRequested) { _cancellation = _stopSource.CancelAsync(); } } }
     private void CompleteOwnership(Task ownership)
@@ -398,11 +438,14 @@ public sealed class PhoneInputDispatcher : IAsyncDisposable
     }
     private void ReleaseResources()
     { if (Interlocked.Exchange(ref _resourcesReleased, 1) != 0) { return; } _stopSource.Dispose(); _available.Dispose(); }
-    private void TryWake()
+    // Producers hold _gate; the single reader can only consume an outstanding wake.
+    private void TryWake() { if (_available.CurrentCount == 0) { _available.Release(); } }
+
+    private sealed class QueuedCommand(PhoneInputCommand command, TaskCompletionSource? completion, bool shutdownTerminal = false)
     {
-        try { _available.Release(); }
-        catch (SemaphoreFullException) { }
-        catch (ObjectDisposedException) { }
+        // Coalescing changes only a pending hand slot, before the worker takes ownership.
+        public PhoneInputCommand Command { get; set; } = command;
+        public TaskCompletionSource? Completion { get; } = completion;
+        public bool ShutdownTerminal { get; } = shutdownTerminal;
     }
-    private sealed record QueuedCommand(PhoneInputCommand Command, TaskCompletionSource? Completion, bool ShutdownTerminal = false);
 }

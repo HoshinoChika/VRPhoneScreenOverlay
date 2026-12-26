@@ -102,13 +102,10 @@ internal sealed class ServerOutputEvidence
             if (category is not null)
             {
                 DateTimeOffset now = DateTimeOffset.UtcNow;
-                _errors[category] = _errors.TryGetValue(category, out ServerOutputError? previous)
-                    ? previous with { ObservedLines = previous.ObservedLines + 1, LastAt = now }
-                    : new(category, 1, now, now);
-                ServerOutputError updated = _errors[category];
-                _errors[category] = updated with
+                _errors.TryGetValue(category, out ServerOutputError? previous);
+                _errors[category] = new(category, (previous?.ObservedLines ?? 0) + 1, previous?.FirstAt ?? now, now)
                 {
-                    KnownExceptionTypes = updated.KnownExceptionTypes.Union(
+                    KnownExceptionTypes = (previous?.KnownExceptionTypes ?? []).Union(
                         _knownExceptionTypes.Where(type => line.Contains(type, StringComparison.Ordinal)))
                         .Order(StringComparer.Ordinal).ToArray()
                 };

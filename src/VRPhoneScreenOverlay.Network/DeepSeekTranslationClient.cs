@@ -111,7 +111,7 @@ public sealed class DeepSeekTranslationClient(HttpClient http, Func<string?> get
                 new { role = "user", content = new object[]
                 {
                     new { type = "text", text = instruction },
-                    new { type = "image_url", image_url = new { url = $"data:{frame.MediaType};base64,{Convert.ToBase64String(frame.Bytes)}", detail = "original" } },
+                    new { type = "image_url", image_url = new { url = ImageDataUrl(frame), detail = "original" } },
                 } },
             },
         });
@@ -144,7 +144,7 @@ public sealed class DeepSeekTranslationClient(HttpClient http, Func<string?> get
         phase("parse-body");
         try
         {
-            using JsonDocument envelope = JsonDocument.Parse(buffer.ToArray());
+            using JsonDocument envelope = JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length));
             JsonElement choice = envelope.RootElement.GetProperty("choices")[0];
             string? finishReason = choice.GetProperty("finish_reason").GetString();
             if (finishReason == "length") { throw new InvalidDataException("TRANSLATION_RESPONSE_INCOMPLETE"); }
@@ -160,6 +160,17 @@ public sealed class DeepSeekTranslationClient(HttpClient http, Func<string?> get
         }
         catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException or IndexOutOfRangeException)
         { throw new InvalidDataException("TRANSLATION_RESPONSE_INVALID"); }
+    }
+
+    private static string ImageDataUrl(TranslationFrame frame)
+    {
+        string prefix = $"data:{frame.MediaType};base64,";
+        int encodedLength = System.Buffers.Text.Base64.GetMaxEncodedToUtf8Length(frame.Bytes.Length);
+        return string.Create(prefix.Length + encodedLength, (Prefix: prefix, frame.Bytes), static (url, image) =>
+        {
+            image.Prefix.AsSpan().CopyTo(url);
+            _ = Convert.TryToBase64Chars(image.Bytes, url[image.Prefix.Length..], out _);
+        });
     }
 
     private void ReportHealth(string key, string? reason)

@@ -45,7 +45,7 @@ internal sealed class ScrcpyAudioSessionFactory(
                 new ScrcpySessionLaunchRequest(
                     device,
                     ScrcpySessionKind.Audio,
-                    scid => BuildServerArguments(device.Serial, scid, options),
+                    arguments => AddServerOptions(arguments, options),
                     deadline),
                 cancellationToken)
             .ConfigureAwait(false);
@@ -57,7 +57,7 @@ internal sealed class ScrcpyAudioSessionFactory(
                     deadline,
                     cancellationToken)
                 .ConfigureAwait(false);
-            WriteLog(
+            _log.TryWrite(
                 "audio_connected",
                 AndroidReasonCodes.AudioConnected,
                 $"手机内部音频流已连接，编码 {handshake.Codec}",
@@ -96,50 +96,15 @@ internal sealed class ScrcpyAudioSessionFactory(
         }
     }
 
-    private static string[] BuildServerArguments(
-        string serial,
-        int scid,
-        AndroidAudioOptions options)
+    internal static void AddServerOptions(List<string> arguments, AndroidAudioOptions options)
     {
-        List<string> arguments =
-        [
-            "-s",
-            serial,
-            "shell",
-            $"CLASSPATH={ScrcpyProtocolConstants.DeviceServerPath}",
-            "app_process",
-            "/",
-            "com.genymobile.scrcpy.Server",
-            ScrcpyProtocolConstants.ServerVersion,
-            $"scid={scid:x8}",
-            "log_level=info",
-            "video=false",
-            "audio=true",
-            "audio_codec=opus",
-            "audio_source=output",
-            "control=false",
-            "clipboard_autosync=false",
-            "tunnel_forward=true",
-        ];
-        if (!options.PowerOnDevice)
-        {
-            arguments.Add("power_on=false");
-        }
-
-        return [.. arguments];
-    }
-
-    private void WriteLog(
-        string eventName,
-        string reasonCode,
-        string message,
-        string deviceKey)
-    {
-        _log.TryWrite(new AndroidConnectionLogEntry(
-            DateTimeOffset.UtcNow,
-            eventName,
-            reasonCode,
-            message,
-            deviceKey));
+        arguments.Add("video=false");
+        arguments.Add("audio=true");
+        arguments.Add("audio_codec=opus");
+        arguments.Add("audio_source=output");
+        arguments.Add("control=false");
+        arguments.Add("clipboard_autosync=false");
+        arguments.Add("tunnel_forward=true");
+        if (!options.PowerOnDevice) { arguments.Add("power_on=false"); }
     }
 }

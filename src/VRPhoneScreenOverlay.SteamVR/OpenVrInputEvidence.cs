@@ -19,10 +19,33 @@ internal sealed class OpenVrInputEvidence
     private readonly object _gate = new();
     private readonly string _sessionId = Guid.NewGuid().ToString("N");
     private readonly long[] _blocks = new long[Enum.GetValues<InputBlock>().Length];
+    // Last 32 transitions, oldest overwritten. One owner per phone input session.
+    private readonly ShortcutObservation[] _shortcutEdges = new ShortcutObservation[32];
+    private long _shortcutCount, _lastShortcutDispatchTick;
+    private string? _lastShortcutDispatch;
+    internal void ShortcutDispatch(string decision)
+    {
+        lock (_gate) { _lastShortcutDispatch = decision; _lastShortcutDispatchTick = Environment.TickCount64; }
+    }
+
+    internal void Shortcut(ShortcutObservation observation)
+    {
+        lock (_gate) { _shortcutEdges[_shortcutCount++ % _shortcutEdges.Length] = observation; }
+    }
+
+    private ShortcutObservation[] CopyShortcuts()
+    {
+        int count = (int)Math.Min(_shortcutCount, _shortcutEdges.Length);
+        var result = new ShortcutObservation[count];
+        for (int i = 0; i < count; i++)
+        { result[i] = _shortcutEdges[(_shortcutCount - count + i) % _shortcutEdges.Length]; }
+        return result;
+    }
+
     private long _samples, _readFailures, _active, _presses, _hits, _eligible;
     private long _down, _move, _up, _cancel, _other, _sinkFailures;
-    private bool _previousPressed;
-    private bool _previousObserverPressed;
+    private readonly bool[] _previousPressed = new bool[2];
+    private readonly bool[] _previousObserverPressed = new bool[2];
     private long _observerActive, _observerPresses;
     private InputPathSample _current;
     private PhoneInputPathDiagnostic? _cached;
@@ -48,7 +71,7 @@ internal sealed class OpenVrInputEvidence
         }
     }
 
-    internal void Observe(InputPathSample sample)
+    internal void Observe(InputPathSample sample, OpenVrControllerHand hand = OpenVrControllerHand.Right)
     {
         lock (_gate)
         {
@@ -57,12 +80,12 @@ internal sealed class OpenVrInputEvidence
             if (sample.ActionReadError != 0) { _readFailures++; }
             if (sample.ActionActive) { _active++; }
             bool pressed = sample.ActionReadError == 0 && sample.ActionActive && sample.ActionPressed;
-            if (pressed && !_previousPressed) { _presses++; }
-            _previousPressed = pressed;
+            if (pressed && !_previousPressed[(int)hand]) { _presses++; }
+            _previousPressed[(int)hand] = pressed;
             if (sample.ObserverActive) { _observerActive++; }
             bool observerPressed = sample.ObserverActive && sample.ObserverPressed;
-            if (observerPressed && !_previousObserverPressed) { _observerPresses++; }
-            _previousObserverPressed = observerPressed;
+            if (observerPressed && !_previousObserverPressed[(int)hand]) { _observerPresses++; }
+            _previousObserverPressed[(int)hand] = observerPressed;
             if (sample.RayHit) { _hits++; }
             if (sample.Block == InputBlock.None) { _eligible++; }
             else { _blocks[(int)sample.Block]++; }
@@ -99,6 +122,10 @@ internal sealed class OpenVrInputEvidence
                 _current.RayHit, _current.PointerVisible, Enum.GetValues<InputBlock>()
                     .Where(block => block != InputBlock.None).Select(block => new InputBlockCount(block.ToString(), _blocks[(int)block])).ToArray())
             {
+                LastPhoneShortcutDispatch = _lastShortcutDispatch,
+                LastPhoneShortcutDispatchTick = _lastShortcutDispatchTick,
+                ShortcutEdges = CopyShortcuts(),
+                ShortcutEdgesOverwritten = Math.Max(0, _shortcutCount - _shortcutEdges.Length),
                 ObserverActiveSamples = _observerActive,
                 LastObservedAt = _lastObservedAt,
                 ObserverPressEdges = _observerPresses,

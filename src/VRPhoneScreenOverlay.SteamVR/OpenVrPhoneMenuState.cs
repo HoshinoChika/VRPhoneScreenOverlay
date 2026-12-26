@@ -4,16 +4,15 @@ namespace VRPhoneScreenOverlay.SteamVR;
 
 internal enum OpenVrMenuTarget
 {
-    None, Dot, Screenshot, TranslationToggle, TranslationClose, TranslationAction, ClipboardToggle, ClipboardAction, PhoneToggle, Opacity, PlayspaceToggle, MultiplierDown, MultiplierUp,
+    None, Dot, Screenshot, TranslationToggle, TranslationAction, ClipboardToggle, ClipboardAction, PhoneToggle, Opacity, PlayspaceToggle, MultiplierDown, MultiplierUp,
     ScreenGuardToggle, KeypadToggle, Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, Backspace, Confirm,
-    MotionSettings, MotionBack, FlingToggle, StrengthDown, StrengthUp, GravityDown, GravityUp, FrictionDown, FrictionUp, ResetMode, MotionSave,
+    MotionSettings, MotionBack, FlingToggle, StrengthDown, StrengthUp, GravityDown, GravityUp, FrictionDown, FrictionUp, ResetMode,
     ResetModePrevious, PlayspaceReset,
-    VideoSettings, VideoBack, ResolutionDown, ResolutionUp, BitrateDown, BitrateUp, FrameRateDown, FrameRateUp, VideoApply,
+    VideoSettings, VideoBack, ResolutionDown, ResolutionUp, BitrateDown, BitrateUp, FrameRateDown, FrameRateUp, ClassicShell, OrnateShell, VideoDiscard, VideoApply,
 }
 
 internal readonly record struct OpenVrMenuChange(
-    bool Consumed = false,
-    bool VisibilityChanged = false,
+    bool RefreshPresentation = false,
     bool OpacityChanged = false,
     OpenVrPlayspaceControlRequest? Playspace = null,
     OpenVrPhoneInputCommand? PhoneCommand = null,
@@ -24,25 +23,32 @@ internal readonly record struct OpenVrMenuChange(
 internal sealed partial class OpenVrPhoneMenuState
 {
     public OpenVrTranslationChannel? Translation { get; set; }
-    private TranslationPanelHit? _translationArmed;
     public OpenVrClipboardChannel? Clipboard { get; set; }
-    private ClipboardPanelHit? _clipboardArmed;
     public bool ClipboardExpanded { get; private set; }
     public bool ClipboardVisible => ControlsVisible && ClipboardExpanded;
     public OpenVrVideoSettingsChannel? VideoSettings { get; set; }
     public bool VideoExpanded { get; private set; }
+    public bool MediaRowsVisible => VideoSettings is not null && (!VideoExpanded || VideoSettings.IsAvailable?.Invoke() != false);
+    private bool _editingEncoder;
     public OpenVrVideoOptions VideoDraft { get; private set; } = new(100, 16, 60);
     private OpenVrVideoOptions _videoBaseline = new(100, 16, 60);
     private OpenVrPlayspaceMotionOptions _motionBaseline = OpenVrPlayspaceMotionOptions.Default;
 
     public void SynchronizeSettings(OpenVrSharedPlayspaceInput playspace)
     {
+        if (VideoExpanded && (VideoSettings is null || MediaRowsVisible != _editingEncoder))
+        {
+            VideoExpanded = false;
+            ResetInput();
+            InputRevision++;
+        }
         if (VideoExpanded && VideoSettings is not null && VideoSettings.Current is { } current && current != _videoBaseline)
         {
             VideoDraft = current with
             {
                 Resolution = current.Resolution != _videoBaseline.Resolution ? current.Resolution : VideoDraft.Resolution,
                 Bitrate = current.Bitrate != _videoBaseline.Bitrate ? current.Bitrate : VideoDraft.Bitrate,
+                ClassicShell = current.ClassicShell != _videoBaseline.ClassicShell ? current.ClassicShell : VideoDraft.ClassicShell,
                 FrameRate = current.FrameRate != _videoBaseline.FrameRate ? current.FrameRate : VideoDraft.FrameRate,
             };
             _videoBaseline = current;
@@ -54,8 +60,7 @@ internal sealed partial class OpenVrPhoneMenuState
         }
     }
     private bool _previousPressed = true;
-    private bool _sliderCaptured;
-    public bool OpacityCaptured => _sliderCaptured;
+    public OpenVrMenuTarget CapturedSlider { get; private set; }
     private OpenVrMenuTarget _repeatTarget;
     private long _repeatStarted;
     private long _nextRepeat;
@@ -74,6 +79,9 @@ internal sealed partial class OpenVrPhoneMenuState
     }
     public bool PhoneHidden { get; private set; }
     public bool DisconnectedPlaceholder { get; set; }
+    // A live frame owns its mask geometry. Only the placeholder follows saved settings directly.
+    public bool FrameClassicShell { get; set; }
+    public bool ClassicShell => DisconnectedPlaceholder ? VideoSettings?.Current.ClassicShell == true : FrameClassicShell;
     public OpenVrPhonePlaceholderState PlaceholderState { get; set; }
     public bool Expanded { get; private set; }
     public bool TranslationExpanded { get; private set; }
@@ -143,70 +151,64 @@ internal sealed partial class OpenVrPhoneMenuState
         return current;
     }
 
+    private OpenVrPhoneSurface _focusSurface;
+    private OpenVrControlFocus _focus;
+
+    public void PointAt(OpenVrPhoneMenuHit hit, bool pressed)
+    {
+        _focusSurface = hit.Surface;
+        _focus = hit.Target == OpenVrMenuTarget.None ? default :
+            OpenVrControlFocus.From(hit, pressed, hit.Surface == OpenVrPhoneSurface.Menu && MediaRowsVisible);
+    }
+
+    public OpenVrControlFocus Focus(OpenVrPhoneSurface surface)
+    {
+        bool selected = surface switch
+        {
+            OpenVrPhoneSurface.Dot => Expanded,
+            OpenVrPhoneSurface.TranslationButton => TranslationExpanded,
+            OpenVrPhoneSurface.ClipboardButton => ClipboardExpanded,
+            _ => false,
+        };
+        if (surface != _focusSurface || _focus == default)
+        { return selected ? new(1, 1, 62, 62, false, Selected: true) : default; }
+        if (!IsSurfaceVisible(surface) ||
+            (surface is OpenVrPhoneSurface.ClipboardButton or OpenVrPhoneSurface.ScreenshotButton && !PhoneConnected) ||
+            (surface is OpenVrPhoneSurface.ClipboardPanel or OpenVrPhoneSurface.TranslationPanel &&
+                _panelGestureTarget != OpenVrMenuTarget.None && _panelDragging)) { return default; }
+        return _focus;
+    }
+
     public void ResetInput()
     {
-        _translationArmed = null;
-        _clipboardArmed = null;
+        _focus = default;
         Clipboard?.SetPressed(null);
         Translation?.SetPressed(null);
         _panelGestureTarget = OpenVrMenuTarget.None;
         _stickTarget = OpenVrMenuTarget.None;
         _previousPressed = true;
-        _sliderCaptured = false;
+        CapturedSlider = OpenVrMenuTarget.None;
         _repeatTarget = OpenVrMenuTarget.None;
         SuppressPhoneTouch = true;
     }
 
     public OpenVrMenuChange ProcessInput(bool validRay, bool insideMenu, OpenVrMenuTarget target,
         float sliderFraction, bool pressed, OpenVrSharedPlayspaceInput playspace, long? timestampMilliseconds = null,
-        TranslationPanelHit? translationHit = null, ClipboardPanelHit? clipboardHit = null, float? panelY = null)
+        TranslationPanelHit? translationHit = null, ClipboardPanelHit? clipboardHit = null, float panelY = 0)
     {
         if (!ControlsVisible || !validRay)
         {
             ResetInput();
             return default;
         }
-        SynchronizePhoneConnection();
+        bool phoneConnected = SynchronizePhoneConnection();
         bool clicked = pressed && !_previousPressed;
         bool released = !pressed && _previousPressed;
         _previousPressed = pressed;
         if (ProcessPanelGesture(insideMenu, target, clicked, released, panelY, translationHit, clipboardHit))
-        { SuppressPhoneTouch = true; return new(Consumed: true); }
-        if (!PhoneConnected && target is OpenVrMenuTarget.ClipboardToggle or OpenVrMenuTarget.ClipboardAction or OpenVrMenuTarget.Screenshot)
-        { SuppressPhoneTouch = true; return new(Consumed: true); }
-        bool clipboardAction = insideMenu && ClipboardVisible && target == OpenVrMenuTarget.ClipboardAction &&
-            clipboardHit?.Action is ClipboardPanelAction.Copy or ClipboardPanelAction.Parse;
-        if (_clipboardArmed is not null && (!clipboardAction || clipboardHit != _clipboardArmed))
-        { _clipboardArmed = null; Clipboard?.SetPressed(null); }
-        if (clipboardAction && clicked)
-        {
-            _clipboardArmed = clipboardHit; Clipboard?.SetPressed(clipboardHit);
-            SuppressPhoneTouch = true; return new(Consumed: true);
-        }
-        if (released && _clipboardArmed is { } copied)
-        {
-            _clipboardArmed = null; Clipboard?.SetPressed(null); Clipboard?.Submit(copied);
-            SuppressPhoneTouch = true; return new(Consumed: true);
-        }
-        bool translationAction = insideMenu && TranslationVisible && target == OpenVrMenuTarget.TranslationAction &&
-            translationHit?.Action is TranslationPanelAction.Answer or TranslationPanelAction.Translate or TranslationPanelAction.Explain;
-        if (_translationArmed is not null && (!translationAction || translationHit != _translationArmed))
-        { _translationArmed = null; Translation?.SetPressed(null); }
-        if (translationAction && clicked)
-        {
-            _translationArmed = translationHit;
-            Translation?.SetPressed(translationHit);
-            SuppressPhoneTouch = true;
-            return new(Consumed: true);
-        }
-        if (released && _translationArmed is { } armed)
-        {
-            _translationArmed = null;
-            Translation?.SetPressed(null);
-            Translation?.Submit(armed);
-            SuppressPhoneTouch = true;
-            return new(Consumed: true);
-        }
+        { SuppressPhoneTouch = true; return new(RefreshPresentation: true); }
+        if (!phoneConnected && target is OpenVrMenuTarget.ClipboardToggle or OpenVrMenuTarget.ClipboardAction or OpenVrMenuTarget.Screenshot)
+        { SuppressPhoneTouch = true; return new(RefreshPresentation: clicked || released); }
         long now = timestampMilliseconds ?? Environment.TickCount64;
         int repeatUnits = 1;
         bool repeatable = target is OpenVrMenuTarget.MultiplierDown or OpenVrMenuTarget.MultiplierUp or
@@ -225,7 +227,7 @@ internal sealed partial class OpenVrPhoneMenuState
         else if (target != _repeatTarget) { _repeatTarget = OpenVrMenuTarget.None; }
         if (!pressed)
         {
-            _sliderCaptured = false;
+            CapturedSlider = OpenVrMenuTarget.None;
             SuppressPhoneTouch = false;
             return default;
         }
@@ -234,20 +236,21 @@ internal sealed partial class OpenVrPhoneMenuState
             if (clicked && Expanded)
             {
                 Expanded = false;
-                DismissHiddenEntry();
                 SuppressPhoneTouch = true;
-                return new(Consumed: true);
+                return new(RefreshPresentation: true);
             }
             return default;
         }
-        if (target == OpenVrMenuTarget.Opacity && Expanded && (clicked || _sliderCaptured))
+        if (target == OpenVrMenuTarget.Opacity && Expanded && !MotionExpanded && !VideoExpanded &&
+            (clicked || CapturedSlider == target))
         {
-            _sliderCaptured = true;
+            CapturedSlider = target;
             SuppressPhoneTouch = true;
-            int opacity = float.IsFinite(sliderFraction) ? Math.Clamp((int)MathF.Round(sliderFraction * 100), 0, 100) : OpacityPercent;
-            bool changed = opacity != OpacityPercent;
+            int previous = OpacityPercent;
+            int opacity = float.IsFinite(sliderFraction) ? Math.Clamp((int)MathF.Round(sliderFraction * 100), 0, 100) : previous;
+            bool changed = opacity != previous;
             OpacityPercent = opacity;
-            return new(Consumed: true, OpacityChanged: changed);
+            return new(RefreshPresentation: changed, OpacityChanged: changed);
         }
         if (!clicked) { return default; }
         SuppressPhoneTouch = true;
@@ -256,61 +259,54 @@ internal sealed partial class OpenVrPhoneMenuState
             ClipboardExpanded = false;
             TranslationExpanded = false;
             Expanded = !Expanded;
-            if (!Expanded) { DismissHiddenEntry(); }
-            return new(Consumed: true);
+            return new(RefreshPresentation: true);
         }
-        if (target == OpenVrMenuTarget.Screenshot) { Translation?.Screenshot.Submit(); return new(Consumed: true); }
-        if (target is OpenVrMenuTarget.TranslationToggle or OpenVrMenuTarget.TranslationClose)
+        if (target == OpenVrMenuTarget.Screenshot) { Translation?.Screenshot.Submit(); return new(RefreshPresentation: true); }
+        if (target == OpenVrMenuTarget.TranslationToggle)
         {
             ClipboardExpanded = false;
             Expanded = false;
-            DismissHiddenEntry();
-            TranslationExpanded = target == OpenVrMenuTarget.TranslationToggle && !TranslationExpanded;
-            return new(Consumed: true);
+            TranslationExpanded = !TranslationExpanded;
+            return new(RefreshPresentation: true);
         }
         if (target == OpenVrMenuTarget.ClipboardToggle)
         {
-            Expanded = false; TranslationExpanded = false; DismissHiddenEntry();
-            ClipboardExpanded = !ClipboardExpanded; return new(Consumed: true);
+            Expanded = false; TranslationExpanded = false;
+            ClipboardExpanded = !ClipboardExpanded; return new(RefreshPresentation: true);
         }
-        if (target == OpenVrMenuTarget.ClipboardAction && ClipboardVisible && clipboardHit is { } clipboardCommand)
-        {
-            if (clipboardCommand.Action == ClipboardPanelAction.Close) { ClipboardExpanded = false; }
-            else { Clipboard?.Submit(clipboardCommand); }
-            return new(Consumed: true);
-        }
-        if (target == OpenVrMenuTarget.TranslationAction && TranslationVisible)
-        {
-            if (Translation is not null && translationHit is { } hit)
-            {
-                if (hit.Action == TranslationPanelAction.Close) { TranslationExpanded = false; }
-                else { Translation.Submit(hit); }
-            }
-            return new(Consumed: true);
-        }
-        if (target == OpenVrMenuTarget.KeypadToggle && (Expanded || KeypadVisible) && KeypadEnabled && !PhoneHidden)
+        if (target == OpenVrMenuTarget.KeypadToggle && (Expanded || KeypadVisible) && KeypadEnabled)
         {
             _keypadExpanded = !_keypadExpanded;
             EnteredDigitCount = 0;
-            return new(Consumed: true, PhoneCommand: _keypadExpanded ? new(PhoneInputCommandKind.WakeScreen) : null);
+            return new(RefreshPresentation: true, PhoneCommand: _keypadExpanded ? new(PhoneInputCommandKind.WakeScreen) : null);
         }
         bool keypadTarget = target is >= OpenVrMenuTarget.Digit0 and <= OpenVrMenuTarget.Confirm;
         if (!Expanded && !(KeypadVisible && keypadTarget)) { return default; }
-        if (target == OpenVrMenuTarget.VideoSettings && VideoSettings is not null)
+        if (target == OpenVrMenuTarget.VideoSettings && VideoSettings is { } encoder)
         {
             VideoExpanded = true;
+            _editingEncoder = MediaRowsVisible;
             MotionExpanded = false;
-            VideoDraft = _videoBaseline = VideoSettings.Current;
-            VideoSettings.ClearResult();
-            return new(Consumed: true);
+            VideoDraft = _videoBaseline = encoder.Current;
+            encoder.ClearResult();
+            return new(RefreshPresentation: true);
         }
         if (VideoExpanded && !keypadTarget)
         {
-            if (target == OpenVrMenuTarget.VideoBack) { VideoExpanded = false; return new(Consumed: true); }
-            if (VideoSettings is null || VideoSettings.State == OpenVrVideoApplyState.Applying) { return new(Consumed: true); }
+            if (target == OpenVrMenuTarget.VideoBack) { VideoExpanded = false; return new(RefreshPresentation: true); }
+            if (VideoSettings is null || VideoSettings.State == OpenVrVideoApplyState.Applying) { return new(RefreshPresentation: true); }
+            if (target == OpenVrMenuTarget.VideoDiscard)
+            {
+                VideoDraft = _videoBaseline = VideoSettings.Current;
+                VideoSettings.ClearResult();
+                return new(RefreshPresentation: true);
+            }
+            if (!_editingEncoder && target is not (OpenVrMenuTarget.ClassicShell or OpenVrMenuTarget.OrnateShell or OpenVrMenuTarget.VideoApply)) { return default; }
             OpenVrVideoOptions previousVideo = VideoDraft;
             VideoDraft = target switch
             {
+                OpenVrMenuTarget.ClassicShell => VideoDraft with { ClassicShell = true },
+                OpenVrMenuTarget.OrnateShell => VideoDraft with { ClassicShell = false },
                 OpenVrMenuTarget.ResolutionDown or OpenVrMenuTarget.ResolutionUp => VideoDraft with
                 { Resolution = Step(VideoSettings.Resolutions, VideoDraft.Resolution, target == OpenVrMenuTarget.ResolutionUp) },
                 OpenVrMenuTarget.BitrateDown or OpenVrMenuTarget.BitrateUp => VideoDraft with
@@ -321,22 +317,22 @@ internal sealed partial class OpenVrPhoneMenuState
             };
             if (VideoDraft != previousVideo) { VideoSettings.ClearResult(); }
             if (target == OpenVrMenuTarget.VideoApply) { VideoSettings.Request(VideoDraft); }
-            return new(Consumed: true);
+            return new(RefreshPresentation: true);
         }
         if (target == OpenVrMenuTarget.MotionSettings)
         {
             MotionExpanded = true;
             MotionDraft = _motionBaseline = playspace.MotionOptions ?? OpenVrPlayspaceMotionOptions.Default;
-            return new(Consumed: true);
+            return new(RefreshPresentation: true);
         }
         if (target == OpenVrMenuTarget.FlingToggle)
         {
-            return new(Consumed: true, Playspace: new(playspace.PlayspaceEnabled, playspace.Multiplier,
+            return new(RefreshPresentation: true, Playspace: new(playspace.PlayspaceEnabled, playspace.Multiplier,
                 !playspace.FlingEnabled));
         }
         if (target is OpenVrMenuTarget.MultiplierDown or OpenVrMenuTarget.MultiplierUp)
         {
-            return new(Consumed: true, Playspace: new(playspace.PlayspaceEnabled,
+            return new(RefreshPresentation: true, Playspace: new(playspace.PlayspaceEnabled,
                 NextMultiplier(playspace.Multiplier, target == OpenVrMenuTarget.MultiplierUp)));
         }
         if (MotionExpanded && !keypadTarget)
@@ -344,7 +340,7 @@ internal sealed partial class OpenVrPhoneMenuState
             OpenVrPlayspaceMotionOptions previous = MotionDraft;
             switch (target)
             {
-                case OpenVrMenuTarget.MotionBack: MotionExpanded = false; return new(Consumed: true);
+                case OpenVrMenuTarget.MotionBack: MotionExpanded = false; return new(RefreshPresentation: true);
                 case OpenVrMenuTarget.StrengthDown:
                 case OpenVrMenuTarget.StrengthUp:
                     MotionDraft = MotionDraft with
@@ -370,25 +366,24 @@ internal sealed partial class OpenVrPhoneMenuState
                 case OpenVrMenuTarget.ResetModePrevious:
                     MotionDraft = MotionDraft with { ResetAllOffsets = !MotionDraft.ResetAllOffsets }; break;
             }
-            return previous == MotionDraft ? new(Consumed: true)
-                : new(Consumed: true, Playspace: new(playspace.PlayspaceEnabled, playspace.Multiplier,
+            return previous == MotionDraft ? new(RefreshPresentation: true)
+                : new(RefreshPresentation: true, Playspace: new(playspace.PlayspaceEnabled, playspace.Multiplier,
                     playspace.FlingEnabled, MotionDraft));
         }
         switch (target)
         {
             case OpenVrMenuTarget.PhoneToggle:
-                PhoneHidden = !PhoneHidden;
-                // Hiding folds the group; restoring leaves the sidebar open.
-                // The presentation owner places the phone in front of the head.
-                if (PhoneHidden) { Expanded = false; MotionExpanded = false; VideoExpanded = false; _previousRecall = true; _keypadExpanded = false; EnteredDigitCount = 0; }
+                PhoneHidden = true;
+                Expanded = false; MotionExpanded = false; VideoExpanded = false;
+                _previousRecall = true; _keypadExpanded = false; EnteredDigitCount = 0;
                 InputRevision++;
-                return new(Consumed: true, VisibilityChanged: true);
+                return new(RefreshPresentation: true);
             case OpenVrMenuTarget.ScreenGuardToggle:
-                return new(Consumed: true, PhoneCommand: new(PhoneInputCommandKind.ToggleScreenGuard));
+                return new(RefreshPresentation: true, PhoneCommand: new(PhoneInputCommandKind.ToggleScreenGuard));
             case OpenVrMenuTarget.PlayspaceReset:
-                return new(Consumed: true, PlayspaceResetRequested: true);
+                return new(RefreshPresentation: true, PlayspaceResetRequested: true);
             case OpenVrMenuTarget.PlayspaceToggle:
-                return new(Consumed: true, Playspace: new(!playspace.PlayspaceEnabled, playspace.Multiplier));
+                return new(RefreshPresentation: true, Playspace: new(!playspace.PlayspaceEnabled, playspace.Multiplier));
         }
         if (KeypadVisible && target is >= OpenVrMenuTarget.Digit0 and <= OpenVrMenuTarget.Confirm)
         {
@@ -401,18 +396,9 @@ internal sealed partial class OpenVrPhoneMenuState
                 OpenVrMenuTarget.Confirm => new(PhoneInputCommandKind.UnlockConfirm),
                 _ => new(PhoneInputCommandKind.UnlockDigit, UnlockDigit: (int)target - (int)OpenVrMenuTarget.Digit0),
             };
-            return new(Consumed: true, PhoneCommand: command);
+            return new(RefreshPresentation: true, PhoneCommand: command);
         }
-        return new(Consumed: true);
-    }
-
-    private void DismissHiddenEntry()
-    {
-        if (!PhoneHidden) { return; }
-        MotionExpanded = false;
-        _keypadExpanded = false;
-        EnteredDigitCount = 0;
-        InputRevision++;
+        return new(RefreshPresentation: true);
     }
 
     internal static int NextMultiplier(float current, bool increase)

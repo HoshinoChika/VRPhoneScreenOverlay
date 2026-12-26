@@ -71,9 +71,6 @@ public sealed class OpenVrPlayspaceDragService(
     Func<bool>? runtimeAvailable = null) : IOpenVrPlayspaceDragService
 {
     private readonly Func<bool> _runtimeAvailable = runtimeAvailable ?? OpenVrRuntimeAvailability.IsRunning;
-    private const string _leftDragPath = "/actions/main/in/LeftHandSpaceDrag";
-    private const string _rightDragPath = "/actions/main/in/RightHandSpaceDrag";
-    private const string _resetOffsetsPath = "/actions/main/in/ResetOffsets";
     private readonly object _stateGate = new();
     private readonly ManualResetEventSlim _stopSignal = new(false);
     private readonly TrackedDevicePose_t[] _poses =
@@ -85,8 +82,7 @@ public sealed class OpenVrPlayspaceDragService(
         OpenVrReasonCodes.PlayspaceDragNotStarted,
         "独立空间拖拽服务未运行");
     private Thread? _worker;
-    private int _phoneControllerHand = (int)phoneControllerHand;
-    private int _handVersion;
+    private readonly OpenVrControllerHand _initialHand = phoneControllerHand;
     private float _multiplier = ValidateMultiplier(multiplier);
     private long _motionSaveRevision;
     private OpenVrPlayspaceMotionConfiguration _motionConfiguration = new(false, OpenVrPlayspaceMotionOptions.Default);
@@ -189,6 +185,9 @@ public sealed class OpenVrPlayspaceDragService(
     public void ReportMotionSaveResult(bool succeeded) => OpenVrRuntimeHost.ActionUpdates.SetMotionSaveState(
         succeeded ? OpenVrMotionSaveState.Saved : OpenVrMotionSaveState.Failed);
 
+    public static void SetControllerKeys(VRPhoneScreenOverlay.Contracts.ControllerKeyMap keys) =>
+        OpenVrRuntimeHost.ActionUpdates.SetKeyMap(keys);
+
     public void ConfigureMotion(bool enabled, OpenVrPlayspaceMotionOptions options)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -202,8 +201,7 @@ public sealed class OpenVrPlayspaceDragService(
     public void SetPhoneControllerHand(OpenVrControllerHand hand)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        Interlocked.Exchange(ref _phoneControllerHand, (int)hand);
-        _ = Interlocked.Increment(ref _handVersion);
+        // The drag source now comes from each physical gesture.
     }
 
     public void Dispose()
@@ -262,11 +260,9 @@ public sealed class OpenVrPlayspaceDragService(
 
     private void RunSession()
     {
+        using IDisposable session = OpenVrRuntimeHost.AcquireConsumer();
         CVRSystem system;
-        ulong actionSet;
-        ulong leftDrag = OpenVR.k_ulInvalidActionHandle;
-        ulong rightDrag = OpenVR.k_ulInvalidActionHandle;
-        ulong resetOffsets = OpenVR.k_ulInvalidActionHandle;
+        OpenVrControllerKeys keys = new();
         lock (OpenVrRuntimeHost.ApiGate)
         {
             EVRInitError initializationError = EVRInitError.None;
@@ -282,19 +278,20 @@ public sealed class OpenVrPlayspaceDragService(
             {
                 throw new InvalidOperationException($"SteamVR action manifest failed: {manifestError}");
             }
-
-            actionSet = OpenVrInputManifest.GetActionSet();
-            Check(OpenVR.Input.GetActionHandle(_leftDragPath, ref leftDrag));
-            Check(OpenVR.Input.GetActionHandle(_rightDragPath, ref rightDrag));
-            Check(OpenVR.Input.GetActionHandle(_resetOffsetsPath, ref resetOffsets));
         }
+        lock (OpenVrRuntimeHost.InputHandoff) { keys.Initialize(OpenVR.Input); }
 
-        OpenVrPlayspaceDragController? controller = null;
+        var controller = new OpenVrPlayspaceDragController(system, OpenVR.ChaperoneSetup, _initialHand);
+        RunTrackingLoop(system, OpenVR.Overlay, keys, controller);
+    }
+
+    internal void RunTrackingLoop(CVRSystem system, CVROverlay overlay, OpenVrControllerKeys keys,
+        OpenVrPlayspaceDragController controller)
+    {
         try
         {
-            int appliedHandVersion = -1;
-            ulong inputSource = OpenVR.k_ulInvalidInputValueHandle;
-            VRActiveActionSet_t[] activeSet = new VRActiveActionSet_t[1];
+            VRActiveActionSet_t[] activeSet = new VRActiveActionSet_t[4];
+            VRPhoneScreenOverlay.Contracts.ControllerKeyMap? appliedMap = null;
             OpenVrDashboardInputGate dashboardInput = new();
             long lastPhoneInputRevision = -1;
             Publish(new OpenVrPlayspaceDragSnapshot(
@@ -357,51 +354,32 @@ public sealed class OpenVrPlayspaceDragService(
                         }
                     }
                 }
-                lock (OpenVrRuntimeHost.ApiGate)
+                bool bindingChanging, roomSetup, resetController, restoreOrigin;
+                bool dashboard, sampleIsFresh;
+                long inputReadAt;
+                OpenVrSharedPlayspaceInput sharedInput;
+                OpenVrPlayspaceInputSample inputSample;
+                lock (OpenVrRuntimeHost.InputHandoff)
                 {
-                    int currentHandVersion = Volatile.Read(ref _handVersion);
-                    if (controller is null || currentHandVersion != appliedHandVersion)
-                    {
-                        controller?.Restore();
-                        OpenVrControllerHand phoneHand = (OpenVrControllerHand)Volatile.Read(
-                            ref _phoneControllerHand);
-                        Check(OpenVrRuntimeHost.SetInputHand(phoneHand));
-                        OpenVrControllerHand playspaceHand =
-                            OpenVrControllerHandRouting.Opposite(phoneHand);
-                        string inputPath = OpenVrControllerHandRouting.InputSourcePath(playspaceHand);
-                        inputSource = OpenVR.k_ulInvalidInputValueHandle;
-                        Check(OpenVR.Input.GetInputSourceHandle(inputPath, ref inputSource));
-                        controller = new OpenVrPlayspaceDragController(
-                            system,
-                            OpenVR.ChaperoneSetup,
-                            playspaceHand);
-                        PublishCoordinates(0, 0, 0);
-                        publishedOffsetX = 0;
-                        publishedOffsetY = 0;
-                        publishedOffsetZ = 0;
-                        activeSet[0].ulActionSet = actionSet;
-                        activeSet[0].ulRestrictedToDevice = inputSource;
-                        appliedHandVersion = currentHandVersion;
-                    }
-
-                    OpenVrSharedPlayspaceInput sharedInput =
-                        OpenVrRuntimeHost.ActionUpdates.Read();
+                    inputReadAt = Stopwatch.GetTimestamp();
+                    sharedInput = OpenVrRuntimeHost.ActionUpdates.Read();
                     OpenVrRuntimeEvents events = OpenVrRuntimeHost.Events;
-                    if (bindingRevision != events.BindingRevision)
-                    {
-                        _ = OpenVrRuntimeHost.SetInputHand((OpenVrControllerHand)Volatile.Read(ref _phoneControllerHand));
-                        controller.SuspendForBindingChange();
-                        bindingRevision = events.BindingRevision;
-                    }
                     if (!sharedInput.PhonePollerActive) { events.Poll(system); }
-                    if (originRevision != events.OriginRevision)
+                    var map = OpenVrRuntimeHost.ActionUpdates.KeyMap;
+                    var state = events.Snapshot;
+                    resetController = appliedMap != map || bindingRevision != state.BindingRevision;
+                    restoreOrigin = originRevision != state.OriginRevision;
+                    bindingRevision = state.BindingRevision;
+                    originRevision = state.OriginRevision;
+                    bindingChanging = state.BindingChanging;
+                    roomSetup = state.RoomSetupActive;
+                    if (resetController)
                     {
-                        controller.Restore();
-                        originRevision = events.OriginRevision;
+                        keys.Reset();
+                        _ = OpenVrRuntimeHost.ActionUpdates.TakeKeyReset();
+                        appliedMap = map;
                     }
-                    OpenVrPlayspaceInputSample inputSample;
-                    bool sampleIsFresh;
-                    bool dashboard = OpenVR.Overlay.IsDashboardVisible();
+                    dashboard = overlay.IsDashboardVisible();
                     if (sharedInput.PhonePollerActive)
                     {
                         inputSample = sharedInput.InputSample;
@@ -411,148 +389,171 @@ public sealed class OpenVrPlayspaceDragService(
                     else
                     {
                         // Match the phone poller: drag/reset never override scene input.
-                        activeSet[0].nPriority = 0;
                         CVRInput input = OpenVR.Input ?? throw new InvalidOperationException(
                             "SteamVR input interface became unavailable.");
+                        keys.ConfigureSets(activeSet, 0, 0);
                         Check(input.UpdateActionState(
                             activeSet,
                             (uint)Marshal.SizeOf<VRActiveActionSet_t>()));
-                        inputSample = OpenVrPlayspaceInputSample.Read(
-                            input, leftDrag, rightDrag, resetOffsets, inputSource, dashboard);
+                        if (lastPhoneInputRevision >= 0) { keys.Reset(); lastPhoneInputRevision = -1; }
+                        long nowMilliseconds = Environment.TickCount64;
+                        keys.ObserveDevice(system, OpenVrControllerHand.Left, system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.LeftHand), nowMilliseconds);
+                        keys.ObserveDevice(system, OpenVrControllerHand.Right, system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand), nowMilliseconds);
+                        ControllerKeyFrame frameKeys = keys.Read(input, OpenVrRuntimeHost.ActionUpdates.KeyMap,
+                            dashboard || bindingChanging || roomSetup, false, false);
+                        inputSample = OpenVrPlayspaceInputSample.From(frameKeys, dashboard);
                         inputSample = inputSample with
                         {
-                            DashboardVisible = dashboard || OpenVR.Overlay.IsDashboardVisible(),
+                            DashboardVisible = dashboard || overlay.IsDashboardVisible(),
                         };
                         sampleIsFresh = true;
                     }
-                    dashboardInput.Apply(dashboard, inputSample, sampleIsFresh,
-                        out bool dragPressed, out bool resetPressed);
-                    dragPressed &= _enabled;
-                    float appliedMultiplier = Volatile.Read(ref _multiplier);
-                    if (dragPressed && !previousDragPressed)
-                    {
-                        appliedFrameCount = 0;
-                        sourcePathLength = 0;
-                        appliedPathLength = 0;
-                        finalOffsetX = 0;
-                        finalOffsetY = 0;
-                        finalOffsetZ = 0;
-                        sourceDeltaX = 0;
-                        sourceDeltaY = 0;
-                        sourceDeltaZ = 0;
-                        appliedDeltaX = 0;
-                        appliedDeltaY = 0;
-                        appliedDeltaZ = 0;
-                        PublishDiagnostic(
-                            OpenVrReasonCodes.PlayspaceDragGestureStarted,
-                            FormattableString.Invariant(
-                                $"multiplier={appliedMultiplier:0}"));
-                    }
+                }
 
-                    long tick = Stopwatch.GetTimestamp();
-                    float sinceVsync = 0;
-                    ulong frame = 0;
-                    bool hasFrame = system.GetTimeSinceLastVsync(ref sinceVsync, ref frame);
-                    bool advance = frameClock.TryAdvance(hasFrame ? frame : null,
-                        tick / (double)Stopwatch.Frequency, out float seconds);
-                    if (advance)
-                    {
-                        system.GetDeviceToAbsoluteTrackingPose(
-                            ETrackingUniverseOrigin.TrackingUniverseStanding, 0, _poses);
-                    }
-                    if (sampleIsFresh) { lastFreshInput = tick; }
-                    bool inputCurrent = Stopwatch.GetElapsedTime(lastFreshInput, tick).TotalSeconds <= 0.1;
-                    bool hmdTracked = _poses[0].bPoseIsValid && _poses[0].bDeviceIsConnected &&
-                        _poses[0].eTrackingResult == ETrackingResult.Running_OK;
-                    OpenVrPlayspaceMotionConfiguration motion = Volatile.Read(ref _motionConfiguration);
-                    bool motionAllowed = !events.BindingChanging && !events.RoomSetupActive && !dashboardInput.Suppressed && inputCurrent && hmdTracked;
+                if (_stopSignal.IsSet) { break; }
+                lock (OpenVrRuntimeHost.MotionWrites)
+                {
+                    if (resetController) { controller.SuspendForBindingChange(); }
+                    if (restoreOrigin) { controller.Restore(); }
+                }
+                dashboardInput.Apply(dashboard, inputSample, sampleIsFresh,
+                    out bool dragPressed, out bool resetPressed);
+                if (!sharedInput.PhonePollerActive && resetPressed) { OpenVrRuntimeHost.ActionUpdates.RequestKeyReset(); }
+                dragPressed &= _enabled;
+                if (dragPressed && inputSample.DragHand is { } owner) { controller.SetDragHand(owner); }
+                float appliedMultiplier = Volatile.Read(ref _multiplier);
+                if (dragPressed && !previousDragPressed)
+                {
+                    appliedFrameCount = 0;
+                    sourcePathLength = 0;
+                    appliedPathLength = 0;
+                    finalOffsetX = 0;
+                    finalOffsetY = 0;
+                    finalOffsetZ = 0;
+                    sourceDeltaX = 0;
+                    sourceDeltaY = 0;
+                    sourceDeltaZ = 0;
+                    appliedDeltaX = 0;
+                    appliedDeltaY = 0;
+                    appliedDeltaZ = 0;
+                    PublishDiagnostic(
+                        OpenVrReasonCodes.PlayspaceDragGestureStarted,
+                        FormattableString.Invariant(
+                            $"multiplier={appliedMultiplier:0}"));
+                }
+
+                long tick = Stopwatch.GetTimestamp();
+                float sinceVsync = 0;
+                ulong frame = 0;
+                bool hasFrame = system.GetTimeSinceLastVsync(ref sinceVsync, ref frame);
+                bool advance = frameClock.TryAdvance(hasFrame ? frame : null,
+                    tick / (double)Stopwatch.Frequency, out float seconds);
+                if (advance)
+                {
+                    system.GetDeviceToAbsoluteTrackingPose(
+                        ETrackingUniverseOrigin.TrackingUniverseStanding, 0, _poses);
+                }
+                if (sampleIsFresh) { lastFreshInput = inputReadAt; }
+                bool hmdTracked = _poses[0].bPoseIsValid && _poses[0].bDeviceIsConnected &&
+                    _poses[0].eTrackingResult == ETrackingResult.Running_OK;
+                OpenVrPlayspaceMotionConfiguration motion = Volatile.Read(ref _motionConfiguration);
+                OpenVrPlayspaceDragUpdate update;
+                lock (OpenVrRuntimeHost.MotionWrites)
+                {
+                    bool inputCurrent = Stopwatch.GetElapsedTime(lastFreshInput).TotalSeconds <= 0.1 &&
+                        OpenVrRuntimeHost.ActionUpdates.Read().PhonePollerActive == sharedInput.PhonePollerActive;
+                    bool motionAllowed = !bindingChanging && !roomSetup && !dashboardInput.Suppressed && inputCurrent && hmdTracked;
+                    var events = OpenVrRuntimeHost.Events.Snapshot;
+                    motionAllowed &= !_stopSignal.IsSet && !events.BindingChanging && !events.RoomSetupActive &&
+                        events.BindingRevision == bindingRevision && events.OriginRevision == originRevision;
                     if (!motionAllowed) { controller.Suspend(); }
                     bool menuReset = (advance || !motionAllowed) && OpenVrRuntimeHost.ActionUpdates.TakeReset();
-                    OpenVrPlayspaceDragUpdate update = !advance ? default : controller.Update(
+                    bool keyReset = (advance || !motionAllowed) && OpenVrRuntimeHost.ActionUpdates.TakeKeyReset() && !motion.Options.ButtonResetDisabled;
+                    update = !advance ? default : controller.Update(
                         dragPressed,
-                        resetPressed,
+                        false,
                         appliedMultiplier,
                         _poses,
                         motion.Options,
                         motion.Enabled && _enabled,
                         seconds,
                         motionAllowed,
-                        menuReset);
-                    if (update.HeightResetRequested)
-                    {
-                        string reason = update.HeightResetSucceeded
-                            ? motion.Options.ResetAllOffsets ? OpenVrReasonCodes.PlayspaceOffsetsResetApplied
-                                : OpenVrReasonCodes.PlayspaceHeightResetApplied
-                            : OpenVrReasonCodes.PlayspaceHeightResetUnavailable;
-                        string message = update.HeightResetSucceeded
-                            ? motion.Options.ResetAllOffsets ? "已清除全部空间偏移和弹射速度" : "已复位高度，保留当前水平位置" : "当前地面坐标不可用，请等待 SteamVR 定位恢复后重试";
-                        Publish(Snapshot with { ReasonCode = reason, Message = message });
-                        PublishDiagnostic(reason, message);
-                    }
-                    float currentOffsetX = controller.OffsetX;
-                    float currentOffsetY = controller.OffsetY;
-                    float currentOffsetZ = controller.OffsetZ;
-                    if (update.OffsetApplied && dragPressed)
-                    {
-                        appliedFrameCount++;
-                        sourcePathLength += update.SourceDistance;
-                        appliedPathLength += update.AppliedDistance;
-                        finalOffsetX = update.OffsetX;
-                        finalOffsetY = update.OffsetY;
-                        finalOffsetZ = update.OffsetZ;
-                        sourceDeltaX += update.SourceDeltaX;
-                        sourceDeltaY += update.SourceDeltaY;
-                        sourceDeltaZ += update.SourceDeltaZ;
-                        appliedDeltaX += update.AppliedDeltaX;
-                        appliedDeltaY += update.AppliedDeltaY;
-                        appliedDeltaZ += update.AppliedDeltaZ;
-                    }
-
-                    long now = Environment.TickCount64;
-                    bool returnedToOrigin = currentOffsetX == 0 &&
-                        currentOffsetY == 0 &&
-                        currentOffsetZ == 0 &&
-                        (publishedOffsetX != 0 || publishedOffsetY != 0 ||
-                            publishedOffsetZ != 0);
-                    bool gestureCompleted = !dragPressed && previousDragPressed;
-                    if (returnedToOrigin || gestureCompleted ||
-                        (update.OffsetApplied && now >= nextCoordinatePublishAt))
-                    {
-                        PublishCoordinates(currentOffsetX, currentOffsetY, currentOffsetZ);
-                        publishedOffsetX = currentOffsetX;
-                        publishedOffsetY = currentOffsetY;
-                        publishedOffsetZ = currentOffsetZ;
-                        nextCoordinatePublishAt = now + 100;
-                    }
-
-                    if (gestureCompleted)
-                    {
-                        PublishDiagnostic(
-                            OpenVrReasonCodes.PlayspaceDragGestureCompleted,
-                            string.Format(
-                                CultureInfo.InvariantCulture,
-                                "multiplier={0:0}; frames={1}; sourcePathMeters={2:0.0000}; " +
-                                "appliedPathMeters={3:0.0000}; sourceDeltaMeters={4:0.0000}," +
-                                "{5:0.0000},{6:0.0000}; appliedDeltaMeters={7:0.0000}," +
-                                "{8:0.0000},{9:0.0000}; offsetMeters={10:0.0000}," +
-                                "{11:0.0000},{12:0.0000}",
-                                appliedMultiplier,
-                                appliedFrameCount,
-                                sourcePathLength,
-                                appliedPathLength,
-                                sourceDeltaX,
-                                sourceDeltaY,
-                                sourceDeltaZ,
-                                appliedDeltaX,
-                                appliedDeltaY,
-                                appliedDeltaZ,
-                                finalOffsetX,
-                                finalOffsetY,
-                                finalOffsetZ));
-                    }
-
-                    previousDragPressed = dragPressed;
+                        menuReset || keyReset);
                 }
+                if (update.HeightResetRequested)
+                {
+                    string reason = update.HeightResetSucceeded
+                        ? motion.Options.ResetAllOffsets ? OpenVrReasonCodes.PlayspaceOffsetsResetApplied
+                            : OpenVrReasonCodes.PlayspaceHeightResetApplied
+                        : OpenVrReasonCodes.PlayspaceHeightResetUnavailable;
+                    string message = update.HeightResetSucceeded
+                        ? motion.Options.ResetAllOffsets ? "已清除全部空间偏移和弹射速度" : "已复位高度，保留当前水平位置" : "当前地面坐标不可用，请等待 SteamVR 定位恢复后重试";
+                    Publish(Snapshot with { ReasonCode = reason, Message = message });
+                    PublishDiagnostic(reason, message);
+                }
+                float currentOffsetX = controller.OffsetX;
+                float currentOffsetY = controller.OffsetY;
+                float currentOffsetZ = controller.OffsetZ;
+                if (update.OffsetApplied && dragPressed)
+                {
+                    appliedFrameCount++;
+                    sourcePathLength += update.SourceDistance;
+                    appliedPathLength += update.AppliedDistance;
+                    finalOffsetX = update.OffsetX;
+                    finalOffsetY = update.OffsetY;
+                    finalOffsetZ = update.OffsetZ;
+                    sourceDeltaX += update.SourceDeltaX;
+                    sourceDeltaY += update.SourceDeltaY;
+                    sourceDeltaZ += update.SourceDeltaZ;
+                    appliedDeltaX += update.AppliedDeltaX;
+                    appliedDeltaY += update.AppliedDeltaY;
+                    appliedDeltaZ += update.AppliedDeltaZ;
+                }
+
+                long now = Environment.TickCount64;
+                bool returnedToOrigin = currentOffsetX == 0 &&
+                    currentOffsetY == 0 &&
+                    currentOffsetZ == 0 &&
+                    (publishedOffsetX != 0 || publishedOffsetY != 0 ||
+                        publishedOffsetZ != 0);
+                bool gestureCompleted = !dragPressed && previousDragPressed;
+                if (returnedToOrigin || gestureCompleted ||
+                    (update.OffsetApplied && now >= nextCoordinatePublishAt))
+                {
+                    PublishCoordinates(currentOffsetX, currentOffsetY, currentOffsetZ);
+                    publishedOffsetX = currentOffsetX;
+                    publishedOffsetY = currentOffsetY;
+                    publishedOffsetZ = currentOffsetZ;
+                    nextCoordinatePublishAt = now + 100;
+                }
+
+                if (gestureCompleted)
+                {
+                    PublishDiagnostic(
+                        OpenVrReasonCodes.PlayspaceDragGestureCompleted,
+                        string.Format(
+                            CultureInfo.InvariantCulture,
+                            "multiplier={0:0}; frames={1}; sourcePathMeters={2:0.0000}; " +
+                            "appliedPathMeters={3:0.0000}; sourceDeltaMeters={4:0.0000}," +
+                            "{5:0.0000},{6:0.0000}; appliedDeltaMeters={7:0.0000}," +
+                            "{8:0.0000},{9:0.0000}; offsetMeters={10:0.0000}," +
+                            "{11:0.0000},{12:0.0000}",
+                            appliedMultiplier,
+                            appliedFrameCount,
+                            sourcePathLength,
+                            appliedPathLength,
+                            sourceDeltaX,
+                            sourceDeltaY,
+                            sourceDeltaZ,
+                            appliedDeltaX,
+                            appliedDeltaY,
+                            appliedDeltaZ,
+                            finalOffsetX,
+                            finalOffsetY,
+                            finalOffsetZ));
+                }
+
+                previousDragPressed = dragPressed;
 
                 _stopSignal.Wait(TimeSpan.FromMilliseconds(4));
             }
@@ -560,10 +561,8 @@ public sealed class OpenVrPlayspaceDragService(
         finally
         {
             _ = OpenVrRuntimeHost.ActionUpdates.TakeReset();
-            lock (OpenVrRuntimeHost.ApiGate)
-            {
-                controller?.Restore();
-            }
+            _ = OpenVrRuntimeHost.ActionUpdates.TakeKeyReset();
+            lock (OpenVrRuntimeHost.MotionWrites) { controller.Restore(); }
 
             PublishCoordinates(0, 0, 0);
         }

@@ -4,7 +4,23 @@
   "controller_type": "knuckles",
   "name": "VRPhoneScreen Overlay - Index Default",
   "description": "PICO-style layout for Valve Index controllers",
-  "bindings": { "/actions/main": {
+  "bindings": { "/actions/keys": { "sources": [
+        {"path": "/user/hand/left/input/a", "mode": "button", "inputs": {"click": {"output": "/actions/keys/in/primary"}}},
+        {"path": "/user/hand/left/input/b", "mode": "button", "inputs": {"click": {"output": "/actions/keys/in/secondary"}}},
+        {"path": "/user/hand/left/input/thumbstick", "mode": "button", "inputs": {"click": {"output": "/actions/keys/in/stick"}}},
+        {"path": "/user/hand/right/input/a", "mode": "button", "inputs": {"click": {"output": "/actions/keys/in/primary"}}},
+        {"path": "/user/hand/right/input/b", "mode": "button", "inputs": {"click": {"output": "/actions/keys/in/secondary"}}},
+        {"path": "/user/hand/right/input/thumbstick", "mode": "button", "inputs": {"click": {"output": "/actions/keys/in/stick"}}}
+    ] },
+    "/actions/holds": { "sources": [
+        {"path": "/user/hand/left/input/a", "mode": "button", "inputs": {"long": {"output": "/actions/holds/in/primary"}}, "parameters": {"long_press_delay": 1}},
+        {"path": "/user/hand/left/input/b", "mode": "button", "inputs": {"long": {"output": "/actions/holds/in/secondary"}}, "parameters": {"long_press_delay": 1}},
+        {"path": "/user/hand/left/input/thumbstick", "mode": "button", "inputs": {"long": {"output": "/actions/holds/in/stick"}}, "parameters": {"long_press_delay": 1}},
+        {"path": "/user/hand/right/input/a", "mode": "button", "inputs": {"long": {"output": "/actions/holds/in/primary"}}, "parameters": {"long_press_delay": 1}},
+        {"path": "/user/hand/right/input/b", "mode": "button", "inputs": {"long": {"output": "/actions/holds/in/secondary"}}, "parameters": {"long_press_delay": 1}},
+        {"path": "/user/hand/right/input/thumbstick", "mode": "button", "inputs": {"long": {"output": "/actions/holds/in/stick"}}, "parameters": {"long_press_delay": 1}}
+    ] },
+    "/actions/main": {
     "poses": [
       { "output": "/actions/main/in/phonepointerpose", "path": "/user/hand/right/pose/tip" }
     ],
@@ -18,11 +34,11 @@
       { "path": "/user/hand/right/input/b", "mode": "button", "inputs": {
         "click": { "output": "/actions/main/in/phoneback" },
         "long": { "output": "/actions/main/in/phonehome" }
-      }, "parameters": { "long_press_delay": 0.65, "long_press_expiry": 3 } },
+      }, "parameters": { "long_press_delay": 1, "long_press_expiry": 3 } },
       { "path": "/user/hand/right/input/a", "mode": "button", "inputs": {
         "click": { "output": "/actions/main/in/phonerecents" },
         "long": { "output": "/actions/main/in/phonecontrolpanel" }
-      }, "parameters": { "long_press_delay": 0.65, "long_press_expiry": 3 } },
+      }, "parameters": { "long_press_delay": 1, "long_press_expiry": 3 } },
       { "path": "/user/hand/right/input/trigger", "mode": "button", "inputs": {
         "click": { "output": "/actions/main/in/phoneoverlaytouch" }
       }, "parameters": { "click_activate_threshold": "0.65", "click_deactivate_threshold": "0.6" } },

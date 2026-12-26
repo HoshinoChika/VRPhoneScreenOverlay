@@ -55,3 +55,8 @@
 - License: MIT.
 
 Controller reference images were removed when the guide changed to text instructions. Historical source information remains in src/VRPhoneScreenOverlay.App/Assets/Controllers/SOURCES.md; no controller image or controller-image license inventory is distributed in the current application.
+
+
+## dsh-hos-scrcpy
+
+The HarmonyOS bridge adapts device calls from ns-zzj/dsh-hos-scrcpy at commit `c2f94df15542d471f8c5d9908a78e335041caa4f`. Its MIT notice is included alongside the bridge under `app/resources/harmony`. The local Windows distribution bundles Eclipse Temurin 17 JRE, HOScrcpy SDK 1.0.18-beta and the OpenHarmony HDC host with its USB library. The JRE module licenses and third-party notices are installed under `app/resources/harmony`. The SDK binary redistribution terms still require confirmation before public delivery. [Upstream notices](https://github.com/ns-zzj/dsh-hos-scrcpy/blob/c2f94df15542d471f8c5d9908a78e335041caa4f/THIRD_PARTY_NOTICES.md)

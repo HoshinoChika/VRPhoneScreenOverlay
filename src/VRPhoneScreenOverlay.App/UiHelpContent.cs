@@ -9,6 +9,8 @@ internal static class UiHelpContent
     public const string Unlock = "在 VR 里用数字键盘输入手机锁屏密码。";
     public const string AutoOpen = "开启后，SteamVR 就绪时自动打开 VR 浮窗，未连接手机时显示占位。手机连接后自动接入画面、声音和控制，断开恢复占位。手动关闭后本次运行不自动重开；关闭再开启此开关可重新启用。";
     public const string ScreenOff = "使用浮窗时让手机实体屏幕保持熄灭，减少误触。";
+    public const string RestoreHardwareBindings = "恢复本软件在 SteamVR 中的默认手柄绑定。“按键”页的快捷键会保留。SteamVR 关闭时，下次就绪后恢复。";
+    public const string OpenHardwareBindings = "打开 SteamVR 的桌面手柄绑定编辑器。请先启动 SteamVR。日常改键可在“按键”页完成。";
     public const string SteamVr = "启动 SteamVR 时，一起打开本软件。";
     public const string Minimize = "VR 浮窗打开后，将电脑上的主窗口收起到托盘，不要求连接手机。";
     public const string Pico = "一定程度上缓解 PICO 互联串流在 VRChat 中造成的语音延迟。";
@@ -28,5 +30,5 @@ internal static class UiHelpContent
     public const string HistoryDevices = "曾通过当前所选方式连接成功、现在此方式未被识别到的设备。USB 与无线分别管理；点击可修改配置或忘记此方式的历史。";
     public const string Update = "检查是否有新版，查看更新内容后可自行选择是否更新。";
     public const string Diagnostics = "上传最近 6 小时的运行日志和诊断资料。本地保留最近 24 小时；点击“打开软件日志”生成本地诊断包并打开资料文件夹。";
-    public const string Bindings = "选择用哪只手操作手机浮窗，按键可在“手柄绑定”中调整。";
+    public const string Bindings = "两只手都可触屏和抓取。选择短按与长按功能后点击“保存按键”。空间拖拽占用整键。";
 }

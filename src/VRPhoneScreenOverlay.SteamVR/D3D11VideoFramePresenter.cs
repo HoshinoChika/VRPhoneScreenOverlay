@@ -17,6 +17,11 @@ public sealed record GpuVideoFrame(
     long PresentationTimeMicroseconds,
     int TextureSlot)
 {
+    internal bool ClassicShell { get; init; }
+    internal ID3D11DeviceContext? DeferredContext { get; init; }
+    public void FlushForFallback() => DeferredContext?.Flush();
+
+    internal ID3D11Texture2D? SourceTexture { get; init; }
     public VideoGeometryDiagnostic? Geometry { get; init; }
 }
 
@@ -26,13 +31,19 @@ public interface IGpuVideoFramePresenter : IDisposable
     public string DiagnosticStage => "unknown";
     public VideoUploadDiagnostic? UploadDiagnostic => null;
 
-    public GpuVideoFrame Present(DecodedVideoFrame frame);
+    public GpuVideoFrame Present(DecodedVideoFrame frame, bool deferFlush = false);
 }
 
 public static class GpuVideoFramePresenterFactory
 {
-    public static IGpuVideoFramePresenter CreateD3D11(long? adapterLuid = null, VideoUploadSelection? selection = null) =>
-        new D3D11VideoFramePresenter(adapterLuid, selection: selection);
+    public static IGpuVideoFramePresenter CreateDesktop(nint window, VideoUploadSelection selection)
+    {
+        if (window == 0) { throw new ArgumentException("A desktop surface is required.", nameof(window)); }
+        return new D3D11VideoFramePresenter(null, selection: selection, desktopWindow: window);
+    }
+
+    public static IGpuVideoFramePresenter CreateD3D11(long? adapterLuid = null, VideoUploadSelection? selection = null, bool classicShell = false) =>
+        new D3D11VideoFramePresenter(adapterLuid, selection: selection, classicShell: classicShell);
 }
 
 public sealed class GpuVideoPresenterException(
@@ -85,11 +96,15 @@ internal sealed class D3D11VideoFramePresenter : IGpuVideoFramePresenter
     private ID3D11VideoProcessor? _processor;
     private ID3D11Texture2D? _inputTexture;
     private ID3D11Texture2D? _uploadTexture;
-    private ID3D11VideoProcessorInputView? _inputView;
+    private readonly VideoProcessorStream[] _inputStreams = [new() { Enable = true }];
     private readonly ID3D11Texture2D?[] _outputTextures = new ID3D11Texture2D?[_textureSlotCount];
     private readonly ID3D11VideoProcessorOutputView?[] _outputViews =
         new ID3D11VideoProcessorOutputView?[_textureSlotCount];
+    private readonly bool _classicShell;
     private D3D11RoundedPhoneMask? _roundedMask;
+    private readonly nint _desktopWindow;
+    private IDXGISwapChain1? _swapChain;
+    private ID3D11Texture2D? _backBuffer;
     private int _inputWidth;
     private int _inputHeight;
     private int _outputWidth;
@@ -102,8 +117,10 @@ internal sealed class D3D11VideoFramePresenter : IGpuVideoFramePresenter
     private readonly Func<Format, VideoProcessorFormatSupport, VideoProcessorFormatSupport>? _formatSupportFilter;
 
     public D3D11VideoFramePresenter(long? adapterLuid, Action<string>? resourceCheckpoint = null,
-        Func<Format, VideoProcessorFormatSupport, VideoProcessorFormatSupport>? formatSupportFilter = null, VideoUploadSelection? selection = null)
+        Func<Format, VideoProcessorFormatSupport, VideoProcessorFormatSupport>? formatSupportFilter = null, VideoUploadSelection? selection = null, nint desktopWindow = 0, bool classicShell = false)
     {
+        _desktopWindow = desktopWindow;
+        _classicShell = classicShell;
         _selection = selection ?? VideoUploadSelection.Resolve("auto", null);
         if (!_selection.IsValid) { throw new GpuVideoPresenterException("D3D11_UPLOAD_OVERRIDE_INVALID", "显卡画面处理方式无效，请检查诊断启动参数或环境变量"); }
         _directUpload = _selection.RequestedMode == "direct";
@@ -145,7 +162,7 @@ internal sealed class D3D11VideoFramePresenter : IGpuVideoFramePresenter
 
     public string AdapterBackend { get; }
 
-    public GpuVideoFrame Present(DecodedVideoFrame frame)
+    public GpuVideoFrame Present(DecodedVideoFrame frame, bool deferFlush = false)
     {
         ArgumentNullException.ThrowIfNull(frame);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -196,27 +213,26 @@ internal sealed class D3D11VideoFramePresenter : IGpuVideoFramePresenter
 
                 int textureSlot = _nextTextureSlot;
                 _nextTextureSlot = (_nextTextureSlot + 1) % _textureSlotCount;
-                VideoProcessorStream[] streams =
-                [
-                    new()
-                    {
-                        Enable = true,
-                        InputFrameOrField = 0,
-                        InputSurface = _inputView,
-                        OutputIndex = 0,
-                    },
-                ];
                 stage = SetStage("gpu-convert");
                 _videoContext!.VideoProcessorBlt(
                         _processor!,
                         _outputViews[textureSlot]!,
                         0,
-                        streams)
+                        _inputStreams)
                     .CheckError();
                 stage = SetStage("gpu-mask");
-                _roundedMask!.Apply(_context!, textureSlot);
-                stage = SetStage("gpu-flush");
-                _context!.Flush();
+                if (_backBuffer is not null)
+                {
+                    _context!.CopyResource(_backBuffer, _outputTextures[textureSlot]!);
+                    _swapChain!.Present(1, PresentFlags.None).CheckError();
+                }
+                else { _roundedMask!.Apply(_context!, textureSlot); }
+                // The DX12 bridge flushes the same context after signalling its shared fence.
+                if (!deferFlush)
+                {
+                    stage = SetStage("gpu-flush");
+                    _context!.Flush();
+                }
 
                 _presented = true;
                 return new GpuVideoFrame(
@@ -225,7 +241,12 @@ internal sealed class D3D11VideoFramePresenter : IGpuVideoFramePresenter
                     frame.VisibleHeight,
                     frame.PresentationTimeMicroseconds,
                     textureSlot)
-                { Geometry = geometry with { Stage = "gpu-present", RequiredBytes = requiredLength, Upload = UploadDiagnostic } };
+                {
+                    ClassicShell = _classicShell,
+                    SourceTexture = _outputTextures[textureSlot],
+                    DeferredContext = deferFlush ? _context : null,
+                    Geometry = geometry with { Stage = "gpu-present", RequiredBytes = requiredLength, Upload = UploadDiagnostic }
+                };
             }
             catch (GpuVideoPresenterException exception)
             {
@@ -260,6 +281,8 @@ internal sealed class D3D11VideoFramePresenter : IGpuVideoFramePresenter
 
             _disposed = true;
             ReleaseFrameResources();
+            _swapChain?.Dispose();
+            _swapChain = null;
             _videoContext?.Dispose();
             _videoContext = null;
             _videoDevice?.Dispose();
@@ -353,7 +376,7 @@ internal sealed class D3D11VideoFramePresenter : IGpuVideoFramePresenter
             ViewDimension = VideoProcessorInputViewDimension.Texture2D,
             Texture2D = new Texture2DVideoProcessorInputView { MipSlice = 0, ArraySlice = 0 },
         };
-        _inputView = _videoDevice.CreateVideoProcessorInputView(
+        _inputStreams[0].InputSurface = _videoDevice.CreateVideoProcessorInputView(
             _inputTexture,
             _enumerator,
             inputViewDescription);
@@ -384,7 +407,23 @@ internal sealed class D3D11VideoFramePresenter : IGpuVideoFramePresenter
                 outputViewDescription);
         }
 
-        _roundedMask = new D3D11RoundedPhoneMask(_device, _outputTextures, outputWidth, outputHeight);
+        if (_desktopWindow == 0)
+        { _roundedMask = new D3D11RoundedPhoneMask(_device, _outputTextures, outputWidth, outputHeight, _classicShell); }
+        else
+        {
+            uint width = checked((uint)outputWidth), height = checked((uint)outputHeight);
+            if (_swapChain is null)
+            {
+                using var dxgi = _device.QueryInterface<IDXGIDevice>();
+                using var adapter = dxgi.GetAdapter();
+                using var factory = adapter.GetParent<IDXGIFactory2>();
+                var description = new SwapChainDescription1(width, height, Format.R8G8B8A8_UNorm);
+                _swapChain = factory.CreateSwapChainForHwnd(_device, _desktopWindow, description);
+                factory.MakeWindowAssociation(_desktopWindow, WindowAssociationFlags.IgnoreAltEnter);
+            }
+            else { _swapChain.ResizeBuffers(0, width, height, Format.Unknown, SwapChainFlags.None).CheckError(); }
+            _backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0);
+        }
 
         _videoContext!.VideoProcessorSetStreamFrameFormat(_processor, 0, VideoFrameFormat.Progressive);
         _videoContext.VideoProcessorSetStreamAutoProcessingMode(_processor, 0, false);
@@ -505,7 +544,12 @@ internal sealed class D3D11VideoFramePresenter : IGpuVideoFramePresenter
     {
         VideoGeometryDiagnostic geometry = new("gpu-upload-copy-rows", width, height, width, height, sourcePitch, source.Length);
         Nv12Geometry.Validate(geometry);
-        Nv12Geometry.Validate(geometry with { Stride = destinationPitch, Bytes = destination.Length });
+        int length = Nv12Geometry.Validate(geometry with { Stride = destinationPitch, Bytes = destination.Length });
+        if (sourcePitch == width && destinationPitch == width)
+        {
+            source[..length].CopyTo(destination);
+            return;
+        }
         for (int row = 0; row < height + height / 2; row++)
         {
             source.Slice(checked(row * sourcePitch), width)
@@ -517,6 +561,8 @@ internal sealed class D3D11VideoFramePresenter : IGpuVideoFramePresenter
     {
         _resourcesReady = false;
         _appliedColor = null;
+        _backBuffer?.Dispose();
+        _backBuffer = null;
         _roundedMask?.Dispose();
         _roundedMask = null;
         for (int slot = 0; slot < _textureSlotCount; slot++)
@@ -527,8 +573,8 @@ internal sealed class D3D11VideoFramePresenter : IGpuVideoFramePresenter
             _outputTextures[slot] = null;
         }
 
-        _inputView?.Dispose();
-        _inputView = null;
+        _inputStreams[0].InputSurface?.Dispose();
+        _inputStreams[0].InputSurface = null;
         _uploadTexture?.Dispose();
         _uploadTexture = null;
         _inputTexture?.Dispose();

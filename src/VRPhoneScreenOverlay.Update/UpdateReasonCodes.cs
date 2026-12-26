@@ -63,6 +63,9 @@ public static class UpdateReasonCodes
     /// <summary><c>UPDATE_PACKAGE_EXTRACTION_TIMEOUT</c></summary>
     public const string PackageExtractionTimeout = "UPDATE_PACKAGE_EXTRACTION_TIMEOUT";
 
+    /// <summary><c>UPDATE_PACKAGE_READ_INTERRUPTED</c></summary>
+    public const string PackageReadInterrupted = "UPDATE_PACKAGE_READ_INTERRUPTED";
+
     /// <summary><c>UPDATE_PACKAGE_TRUNCATED</c></summary>
     public const string PackageTruncated = "UPDATE_PACKAGE_TRUNCATED";
 

@@ -37,6 +37,42 @@ internal sealed class ScrcpyControlProtocolWriter(Stream stream)
             .ConfigureAwait(false);
     }
 
+    internal async ValueTask WriteKeyboardAsync(DesktopKeyboardInput input, CancellationToken token)
+    {
+        if (input.Key is { } key)
+        {
+            int code = key switch
+            {
+                DesktopEditKey.Backspace => 67,
+                DesktopEditKey.Delete => 112,
+                DesktopEditKey.Enter => 66,
+                DesktopEditKey.Left => 21,
+                DesktopEditKey.Right => 22,
+                DesktopEditKey.Up => 19,
+                DesktopEditKey.Down => 20,
+                DesktopEditKey.Home => 122,
+                DesktopEditKey.End => 123,
+                _ => throw new ArgumentOutOfRangeException(nameof(input))
+            };
+            int size = SerializeKeyPress(code, _buffer);
+            await _stream.WriteAsync(_buffer.AsMemory(0, size), token).ConfigureAwait(false);
+            return;
+        }
+        string text = input.Text!;
+        bool ascii = text.All(char.IsAscii);
+        var utf8 = new System.Text.UTF8Encoding(false, true);
+        int length = utf8.GetByteCount(text);
+        // scrcpy v4.1: inject text (1), or set clipboard (9) with sequence 0 and paste=true.
+        int header = ascii ? 5 : 14;
+        byte[] packet = new byte[header + length];
+        packet[0] = ascii ? (byte)1 : (byte)9;
+        if (!ascii) { packet[9] = 1; }
+        BinaryPrimitives.WriteInt32BigEndian(packet.AsSpan(header - 4), length);
+        utf8.GetBytes(text, packet.AsSpan(header));
+        try { await _stream.WriteAsync(packet, token).ConfigureAwait(false); }
+        finally { Array.Clear(packet); }
+    }
+
     internal static int Serialize(PhoneInputCommand command, Span<byte> destination)
     {
         if (destination.Length < 32)

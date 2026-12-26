@@ -64,7 +64,7 @@ public sealed class SettingsScrollBar : Control
         using var trackBrush = new SolidBrush(UiPalette.SurfaceRaised);
         e.Graphics.FillPath(trackBrush, track);
         using var thumb = SurfacePanel.CreateRoundedRectangle(Thumb, 4);
-        using var brush = new SolidBrush(_dragOffset.HasValue ? UiPalette.Info : _hover || Focused ? UiPalette.TextSecondary : UiPalette.BorderSoft);
+        using var brush = new SolidBrush(_dragOffset.HasValue ? UiPalette.Info : _hover || Focused ? UiPalette.Focus : UiPalette.Border);
         e.Graphics.FillPath(brush, thumb);
     }
     protected override void OnMouseDown(MouseEventArgs e)

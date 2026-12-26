@@ -82,6 +82,9 @@ public sealed record DiagnosticSessionSummary(
     // The mean covers accepted samples over this session, not the latest frame.
     public long EncodedQueueBytes { get; init; }
     public long PeakEncodedQueueBytes { get; init; }
+    public long EncodedDrops { get; init; }
+    public long DecodedReplacements { get; init; }
+    public long BusyTextureDrops { get; init; }
     public long EncodedQueueByteOverflows { get; init; }
     public AudioPlaybackDiagnostic? AudioPlayback { get; init; }
     public VideoClockDiagnostic? VideoClock { get; init; }

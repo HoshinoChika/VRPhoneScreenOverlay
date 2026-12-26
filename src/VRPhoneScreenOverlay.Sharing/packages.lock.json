@@ -100,15 +100,15 @@
         "dependencies": {
           "Concentus": "[2.2.2, )",
           "NAudio": "[3.0.0, )",
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )",
           "Vortice.MediaFoundation": "[3.8.3, )"
         }
       },
       "vrphonescreenoverlay.network": {
         "type": "Project",
         "dependencies": {
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
-          "VRPhoneScreenOverlay.Protocols": "[0.3.0, )"
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )",
+          "VRPhoneScreenOverlay.Protocols": "[0.3.1, )"
         }
       },
       "vrphonescreenoverlay.protocols": {

@@ -10,7 +10,7 @@ internal sealed class ControlGeometryWriter(AndroidDisplaySize initial,
 {
     private readonly object _gate = new();
     private AndroidDisplaySize _native = initial;
-    private PhoneInputCommand? _active;
+    private readonly Dictionary<long, PhoneInputCommand> _contacts = new(2);
     private int _videoWidth, _videoHeight;
     private long _revision, _refreshes, _failures, _cancelAttempts, _cancelWrites, _suppressed;
     private bool _waiting;
@@ -19,6 +19,20 @@ internal sealed class ControlGeometryWriter(AndroidDisplaySize initial,
     private int? _lastKnownRotation = initial.Rotation;
     private int _consecutiveTimeouts;
     private bool _unverified;
+
+    private sealed record Observation(long Epoch, AndroidDisplaySize Size, AndroidConnectionException? Failure);
+    private Observation? _prepared;
+    private long _inlineReadEpoch;
+
+    internal async ValueTask PrepareRefreshAsync(CancellationToken token)
+    {
+        long epoch = Volatile.Read(ref _inlineReadEpoch);
+        Observation observed;
+        try { observed = new(epoch, await readSize(token).ConfigureAwait(false), null); }
+        catch (AndroidConnectionException error) { observed = new(epoch, default, error); }
+        token.ThrowIfCancellationRequested();
+        Volatile.Write(ref _prepared, observed);
+    }
 
     internal ControlGeometryDiagnostic Snapshot
     {
@@ -41,7 +55,13 @@ internal sealed class ControlGeometryWriter(AndroidDisplaySize initial,
     internal async ValueTask<PhoneInputWriteResult> SendAsync(PhoneInputCommand command, CancellationToken token)
     {
         if (command.Kind == PhoneInputCommandKind.SynchronizeDisplayGeometry)
-        { return new(false, await RefreshAsync(command.Sequence, token).ConfigureAwait(false)); }
+        {
+            Observation? observed = Interlocked.Exchange(ref _prepared, null);
+            // A frame-size transition did a newer ordered read while this probe was pending.
+            if (observed is not null && (observed.Epoch != Volatile.Read(ref _inlineReadEpoch) || (observed.Epoch & 1) != 0))
+            { return new(false); }
+            return new(false, await RefreshAsync(command.Sequence, token, observed).ConfigureAwait(false));
+        }
         if (IsStale(command)) { return SuppressStale(false); }
         bool positioned = command.Kind is PhoneInputCommandKind.PointerDown or PhoneInputCommandKind.PointerMove or
             PhoneInputCommandKind.PointerUp or PhoneInputCommandKind.PointerCancel or PhoneInputCommandKind.Scroll;
@@ -67,7 +87,7 @@ internal sealed class ControlGeometryWriter(AndroidDisplaySize initial,
         if (positioned && command.Kind != PhoneInputCommandKind.PointerCancel)
         { lock (_gate) { _videoWidth = command.ScreenWidth; _videoHeight = command.ScreenHeight; } }
         if (IsStale(command)) { return SuppressStale(terminated); }
-        if (command.Kind == PhoneInputCommandKind.PointerDown)
+        if (command.Kind == PhoneInputCommandKind.PointerDown && _contacts.ContainsKey(command.PointerId))
         { terminated |= await CancelActiveAsync(command.Sequence, "new-down-replaced-active", token).ConfigureAwait(false); }
 
         PhoneInputCommand mapped;
@@ -75,21 +95,25 @@ internal sealed class ControlGeometryWriter(AndroidDisplaySize initial,
         {
             if (_unverified && positioned)
             { _suppressed++; return new(false, terminated, "PHONE_CONTROL_GEOMETRY_UNVERIFIED"); }
-            if (command.Kind is PhoneInputCommandKind.PointerMove or PhoneInputCommandKind.PointerUp or PhoneInputCommandKind.PointerCancel && _active is null)
+            if (command.Kind == PhoneInputCommandKind.PointerDown && _contacts.Count >= 2)
+            { _suppressed++; return new(false, terminated, "PHONE_CONTROL_CONTACT_LIMIT"); }
+            bool active = _contacts.TryGetValue(command.PointerId, out PhoneInputCommand contact);
+            if (command.Kind is PhoneInputCommandKind.PointerMove or PhoneInputCommandKind.PointerUp or PhoneInputCommandKind.PointerCancel && !active)
             {
                 _suppressed++; _reason = "waiting-for-new-down";
                 return new(false, terminated, "PHONE_CONTROL_GEOMETRY_GESTURE_SUPPRESSED");
             }
-            mapped = command.Kind == PhoneInputCommandKind.PointerCancel && _active is { } active
-                ? active with { Kind = PhoneInputCommandKind.PointerCancel, Sequence = command.Sequence, CreatedAt = command.CreatedAt }
+            mapped = command.Kind == PhoneInputCommandKind.PointerCancel && active
+                ? contact with { Kind = PhoneInputCommandKind.PointerCancel, Sequence = command.Sequence, CreatedAt = command.CreatedAt }
                 : _native.Map(command);
         }
         await write(mapped, token).ConfigureAwait(false);
         lock (_gate)
         {
-            if (command.Kind == PhoneInputCommandKind.PointerDown) { _active = mapped; _waiting = false; }
-            else if (command.Kind == PhoneInputCommandKind.PointerMove) { _active = mapped; }
-            else if (command.Kind is PhoneInputCommandKind.PointerUp or PhoneInputCommandKind.PointerCancel) { _active = null; }
+            if (command.Kind == PhoneInputCommandKind.PointerDown) { _contacts[mapped.PointerId] = mapped; _waiting = false; }
+            else if (command.Kind == PhoneInputCommandKind.PointerMove) { _contacts[mapped.PointerId] = mapped; }
+            else if (command.Kind == PhoneInputCommandKind.PointerUp) { _contacts.Remove(mapped.PointerId); }
+            else if (command.Kind == PhoneInputCommandKind.PointerCancel) { _contacts.Clear(); terminated = true; }
         }
         return new(true, terminated);
     }
@@ -100,24 +124,34 @@ internal sealed class ControlGeometryWriter(AndroidDisplaySize initial,
         {
             if (command.GeometryRevision is not { } revision) { return false; }
             if (command.Kind is PhoneInputCommandKind.PointerUp or PhoneInputCommandKind.PointerCancel)
-            { return _active?.GeometryRevision is { } activeRevision && revision != activeRevision; }
+            { return _contacts.TryGetValue(command.PointerId, out PhoneInputCommand active) && active.GeometryRevision is { } activeRevision && revision != activeRevision; }
             return command.Kind is PhoneInputCommandKind.PointerDown or PhoneInputCommandKind.PointerMove or PhoneInputCommandKind.Scroll && revision != _revision;
         }
     }
 
     private PhoneInputWriteResult SuppressStale(bool terminated)
     {
-        lock (_gate) { _suppressed++; _reason = "stale-geometry-command"; if (_active is null) { _waiting = true; } }
+        lock (_gate) { _suppressed++; _reason = "stale-geometry-command"; if (_contacts.Count == 0) { _waiting = true; } }
         return new(false, terminated, "PHONE_CONTROL_GEOMETRY_STALE_COMMAND");
     }
 
-    private async ValueTask<bool> RefreshAsync(long sequence, CancellationToken token)
+    private async ValueTask<bool> RefreshAsync(long sequence, CancellationToken token, Observation? observed = null)
     {
         lock (_gate) { _refreshes++; }
         AndroidDisplaySize next;
         try
         {
-            next = await readSize(token).ConfigureAwait(false);
+            if (observed is null)
+            {
+                Interlocked.Increment(ref _inlineReadEpoch);
+                try { next = await readSize(token).ConfigureAwait(false); }
+                finally { Interlocked.Increment(ref _inlineReadEpoch); }
+            }
+            else
+            {
+                if (observed.Failure is { } error) { throw error; }
+                next = observed.Size;
+            }
             if (next.Width is < 1 or > ushort.MaxValue || next.Height is < 1 or > ushort.MaxValue)
             { throw new AndroidConnectionException("ANDROID_CONTROL_DISPLAY_REFRESH_FAILED", "手机显示尺寸无效，已停止触控以避免坐标偏移"); }
         }
@@ -158,7 +192,7 @@ internal sealed class ControlGeometryWriter(AndroidDisplaySize initial,
     private async ValueTask<bool> CancelActiveAsync(long sequence, string reason, CancellationToken token)
     {
         PhoneInputCommand? active;
-        lock (_gate) { active = _active; if (active is not null) { _cancelAttempts++; _reason = reason; } }
+        lock (_gate) { active = _contacts.Count > 0 ? _contacts.First().Value : null; if (active is not null) { _cancelAttempts++; _reason = reason; } }
         if (active is null) { return false; }
         await write(active.Value with
         {
@@ -166,7 +200,7 @@ internal sealed class ControlGeometryWriter(AndroidDisplaySize initial,
             Sequence = sequence,
             CreatedAt = DateTimeOffset.UtcNow
         }, token).ConfigureAwait(false);
-        lock (_gate) { _active = null; _waiting = true; _cancelWrites++; }
+        lock (_gate) { _contacts.Clear(); _waiting = true; _cancelWrites++; }
         return true;
     }
 }

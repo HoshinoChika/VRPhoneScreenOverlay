@@ -11,7 +11,7 @@ internal sealed class ObservedAudioProvider(BufferedWaveProvider source, TimeSpa
     private int _primingWaitCallbacks;
     private long _primingWaitBytes;
     private long _primingGeneration;
-    private long _completedPrimingGeneration = -1;
+    private long _completedPrimingGeneration = initialBuffer > TimeSpan.Zero ? -1 : 0;
     // Producer increments; the reader acknowledges only the generation it observed.
     // A reset concurrent with Read must remain pending for the next callback.
     internal void RequestReprime()
@@ -22,34 +22,31 @@ internal sealed class ObservedAudioProvider(BufferedWaveProvider source, TimeSpa
     public int Read(Span<byte> destination)
     {
         int alignment = WaveFormat.BlockAlign;
-        long generation = Interlocked.Read(ref _primingGeneration);
-        int targetBytes = (int)(initialBuffer.TotalSeconds * WaveFormat.AverageBytesPerSecond);
-        // A pull larger than the production latency budget cannot be accumulated:
-        // the producer clears at 160 ms. Deliver available PCM and count its real
-        // shortage instead of waiting forever for an impossible priming target.
-        int latencyBudgetBytes = (int)(AudioBufferPolicy.MaximumBufferedDuration.TotalSeconds * WaveFormat.AverageBytesPerSecond);
-        int threshold = destination.Length > latencyBudgetBytes
-            ? 0
-            : Math.Min(source.BufferLength, Math.Max(targetBytes, destination.Length));
-        int available = source.BufferedBytes;
-        // Keep this reader-owned wait budget across producer resets: a large
-        // incoming packet may clear the queue every generation before the target
-        // can be reached. After two nonempty waits spanning the nominal priming duration,
-        // deliver what is available. Small callbacks must still allow 50 ms.
-        bool waitExpired = _primingWaitCallbacks >= 2 && _primingWaitBytes >= targetBytes && available > 0;
-        if (initialBuffer > TimeSpan.Zero && generation != Interlocked.Read(ref _completedPrimingGeneration) && available < threshold && !waitExpired)
+        long generation = Volatile.Read(ref _primingGeneration);
+        if (generation != _completedPrimingGeneration)
         {
-            if (available > 0) { _primingWaitCallbacks++; _primingWaitBytes += destination.Length; }
-            destination.Clear();
-            Interlocked.Add(ref _requested, destination.Length / alignment);
-            Interlocked.Add(ref _silence, destination.Length / alignment);
-            if (_started) { Interlocked.Add(ref _reprimeSilence, destination.Length / alignment); }
-            else { Interlocked.Add(ref _initialSilence, destination.Length / alignment); }
-            return destination.Length;
+            int targetBytes = (int)(initialBuffer.TotalSeconds * WaveFormat.AverageBytesPerSecond);
+            // A pull above the producer's latency budget cannot be accumulated.
+            int latencyBudgetBytes = (int)(AudioBufferPolicy.MaximumBufferedDuration.TotalSeconds * WaveFormat.AverageBytesPerSecond);
+            int threshold = destination.Length > latencyBudgetBytes
+                ? 0 : Math.Min(source.BufferLength, Math.Max(targetBytes, destination.Length));
+            int available = source.BufferedBytes;
+            // Retain the wait budget across resets so repeated clears cannot starve playback.
+            bool waitExpired = _primingWaitCallbacks >= 2 && _primingWaitBytes >= targetBytes && available > 0;
+            if (available < threshold && !waitExpired)
+            {
+                if (available > 0) { _primingWaitCallbacks++; _primingWaitBytes += destination.Length; }
+                destination.Clear();
+                Interlocked.Add(ref _requested, destination.Length / alignment);
+                Interlocked.Add(ref _silence, destination.Length / alignment);
+                if (_started) { Interlocked.Add(ref _reprimeSilence, destination.Length / alignment); }
+                else { Interlocked.Add(ref _initialSilence, destination.Length / alignment); }
+                return destination.Length;
+            }
+            _completedPrimingGeneration = generation;
+            _primingWaitCallbacks = 0;
+            _primingWaitBytes = 0;
         }
-        Interlocked.Exchange(ref _completedPrimingGeneration, generation);
-        _primingWaitCallbacks = 0;
-        _primingWaitBytes = 0;
         int read = source.Read(destination);
         if (read > 0) { _started = true; }
         Interlocked.Add(ref _requested, destination.Length / alignment);

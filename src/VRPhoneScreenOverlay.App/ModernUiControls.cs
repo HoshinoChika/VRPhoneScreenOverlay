@@ -71,6 +71,13 @@ internal static class UiPalette
     public static Color LightGlow { get; } = Color.FromArgb(unchecked((int)UiTheme.LightGlow));
 
     /// <summary>Background of the selected sidebar navigation pill.</summary>
+    public static Color Selection { get; } = Color.FromArgb(unchecked((int)UiTheme.Selection));
+    public static Color SelectionHover { get; } = Color.FromArgb(unchecked((int)UiTheme.SelectionHover));
+    public static Color SelectionPressed { get; } = Color.FromArgb(unchecked((int)UiTheme.SelectionPressed));
+    public static Color PrimaryAction { get; } = Color.FromArgb(unchecked((int)UiTheme.PrimaryAction));
+    public static Color PrimaryActionHover { get; } = Color.FromArgb(unchecked((int)UiTheme.PrimaryActionHover));
+    public static Color PrimaryActionPressed { get; } = Color.FromArgb(unchecked((int)UiTheme.PrimaryActionPressed));
+
     public static Color NavigationSelected { get; } = Color.FromArgb(unchecked((int)UiTheme.NavigationSelected));
 
     /// <summary>Text colour for an operation that is still in progress.</summary>
@@ -92,16 +99,20 @@ internal static class UiPalette
     public static Color SwitchOnPressed { get; } = Color.FromArgb(unchecked((int)UiTheme.SwitchOnPressed));
 
     /// <summary>Panel background for a warning notice.</summary>
+    public static Color WarningSurface { get; } = Color.FromArgb(52, 42, 36);
+
+    public static Color SuccessSurface { get; } = Color.FromArgb(unchecked((int)UiTheme.SuccessSurface));
+
+    public static Color Lavender { get; } = Color.FromArgb(182, 164, 255);
+    public static Color VioletSurface { get; } = Color.FromArgb(45, 45, 79);
+
+    public static Color Focus { get; } = Color.FromArgb(unchecked((int)UiTheme.Focus));
+
     public static Color DangerSurface { get; } = Color.FromArgb(unchecked((int)UiTheme.DangerSurface));
 
     /// <summary>Panel border for a warning notice.</summary>
     public static Color DangerBorder { get; } = Color.FromArgb(unchecked((int)UiTheme.DangerBorder));
 
-    /// <summary>Background of the legacy flat buttons on the home page.</summary>
-    public static Color LegacyButton { get; } = Color.FromArgb(unchecked((int)UiTheme.LegacyButton));
-
-    /// <summary>Background of the legacy device list.</summary>
-    public static Color LegacyListBackground { get; } = Color.FromArgb(unchecked((int)UiTheme.LegacyListBackground));
 }
 
 public enum UiButtonTone
@@ -109,6 +120,7 @@ public enum UiButtonTone
     Neutral,
     Success,
     Danger,
+    Selected,
 }
 
 public sealed class SurfacePanel : Panel
@@ -177,13 +189,33 @@ public sealed class SurfacePanel : Panel
             return;
         }
 
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         Rectangle bounds = new(0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
-        using GraphicsPath path = CreateRoundedRectangle(bounds, _cornerRadius);
-        using SolidBrush background = new(_surfaceColor);
-        using Pen border = new(_borderColor);
-        e.Graphics.FillPath(background, path);
-        e.Graphics.DrawPath(border, path);
+        DrawSurface(e.Graphics, bounds, _cornerRadius, _surfaceColor, _borderColor);
+    }
+
+    internal void PaintBehindChild(Graphics graphics, Rectangle childBounds)
+    {
+        var state = graphics.Save();
+        try
+        {
+            graphics.TranslateTransform(-childBounds.Left, -childBounds.Top);
+            using var layer = new PaintEventArgs(graphics, childBounds);
+            InvokePaintBackground(this, layer);
+            InvokePaint(this, layer);
+        }
+        finally { graphics.Restore(state); }
+    }
+
+    internal static void DrawSurface(Graphics graphics, Rectangle bounds, int radius, Color fillColor, Color borderColor)
+    {
+        graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        using GraphicsPath path = CreateRoundedRectangle(bounds, radius);
+        using Brush fill = fillColor == UiPalette.Surface && borderColor == UiPalette.BorderSoft
+            ? new LinearGradientBrush(bounds, Color.FromArgb(25, 39, 59), fillColor, 72f)
+            : new SolidBrush(fillColor);
+        using Pen border = new(borderColor);
+        graphics.FillPath(fill, path);
+        graphics.DrawPath(border, path);
     }
 
     internal static GraphicsPath CreateRoundedRectangle(Rectangle bounds, int radius)
@@ -439,7 +471,11 @@ public sealed class ModernButton : Button
     }
 
     [DefaultValue(false)]
-    public bool Primary { get; set; }
+    public bool Primary
+    {
+        get;
+        set { if (field != value) { field = value; Invalidate(); } }
+    }
 
     [DefaultValue(typeof(Color), "Empty")]
     public Color EmphasisColor { get; set; } = Color.Empty;
@@ -450,6 +486,7 @@ public sealed class ModernButton : Button
         get => _tone;
         set
         {
+            if (_tone == value) { return; }
             _tone = value;
             Invalidate();
         }
@@ -466,6 +503,9 @@ public sealed class ModernButton : Button
         }
     }
 
+    internal int HorizontalIconSpace => !VerticalContent && (HasApplicationIcon || Icon != UiIcon.None)
+        ? UiLayoutMetrics.Pixels(this, 19) + UiLayoutMetrics.Pixels(this, 6) : 0;
+
     internal bool HasApplicationIcon => _bundledIcon is not null;
 
     /// <summary>Optional application vector icon drawn before the button text.</summary>
@@ -476,6 +516,7 @@ public sealed class ModernButton : Button
     {
         _bundledIcon?.Dispose();
         _bundledIcon = BundledApplicationIcons.Load(icon);
+        PerformLayout();
         Invalidate();
     }
 
@@ -510,6 +551,7 @@ public sealed class ModernButton : Button
 
     protected override void OnEnabledChanged(EventArgs e)
     {
+        if (!Enabled) { _hovered = false; _pressed = false; }
         Invalidate();
         base.OnEnabledChanged(e);
     }
@@ -523,7 +565,8 @@ public sealed class ModernButton : Button
 
         Graphics graphics = pevent.Graphics;
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        graphics.Clear(Parent is SurfacePanel panel ? panel.SurfaceColor : BackColor);
+        if (Parent is SurfacePanel panel) { panel.PaintBehindChild(graphics, Bounds); }
+        else { graphics.Clear(BackColor); }
         Rectangle bounds = new(0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
         if (Enabled && _hovered)
         {
@@ -538,21 +581,13 @@ public sealed class ModernButton : Button
 
         Rectangle body = Rectangle.Inflate(bounds, -2, -2);
         using GraphicsPath bodyPath = SurfacePanel.CreateRoundedRectangle(body, 10);
-        if ((Primary || Tone != UiButtonTone.Neutral) && Enabled && !_pressed)
-        {
-            using LinearGradientBrush gradient = new(
-                body,
-                GetProminentHoverColor(),
-                GetProminentColor(),
-                LinearGradientMode.Vertical);
-            graphics.FillPath(gradient, bodyPath);
-        }
-        else
-        {
-            using SolidBrush fill = new(GetFillColor());
-            graphics.FillPath(fill, bodyPath);
-        }
-
+        Color color = GetFillColor();
+        using Brush fill = color == UiPalette.PrimaryAction
+            ? new LinearGradientBrush(body, Color.FromArgb(35, 106, 196), Color.FromArgb(65, 80, 188), 18f)
+            : color == UiPalette.SurfaceRaised
+                ? new LinearGradientBrush(body, Color.FromArgb(39, 58, 84), Color.FromArgb(26, 41, 63), 90f)
+                : new SolidBrush(color);
+        graphics.FillPath(fill, bodyPath);
         using Pen border = new(GetBorderColor());
         graphics.DrawPath(border, bodyPath);
         DrawContent(graphics, bounds);
@@ -610,8 +645,8 @@ public sealed class ModernButton : Button
             Font,
             Size.Empty,
             TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
-        int gap = UiLayoutMetrics.Pixels(this, 6);
-        int contentWidth = iconSize + gap + textSize.Width;
+        int iconSpace = HorizontalIconSpace;
+        int contentWidth = iconSpace + textSize.Width;
         int left = Math.Max(2, (ClientSize.Width - contentWidth) / 2);
         Rectangle iconBounds = new(
             left,
@@ -620,9 +655,9 @@ public sealed class ModernButton : Button
             iconSize);
         DrawIcon(graphics, iconBounds);
         Rectangle labelBounds = new(
-            left + iconSize + gap,
+            left + iconSpace,
             0,
-            Math.Max(0, ClientSize.Width - left - iconSize - gap),
+            Math.Max(0, ClientSize.Width - left - iconSpace),
             ClientSize.Height);
         TextRenderer.DrawText(
             graphics,
@@ -633,7 +668,7 @@ public sealed class ModernButton : Button
             TextFormatFlags.Left |
             TextFormatFlags.VerticalCenter |
             TextFormatFlags.EndEllipsis |
-            TextFormatFlags.NoPrefix);
+            TextFormatFlags.NoPrefix | (_bundledIcon is not null ? TextFormatFlags.NoPadding : TextFormatFlags.Default));
     }
 
     protected override void Dispose(bool disposing)
@@ -673,7 +708,7 @@ public sealed class ModernButton : Button
 
         if (Primary || Tone != UiButtonTone.Neutral)
         {
-            return _pressed ? GetProminentPressedColor() : GetProminentColor();
+            return _pressed ? GetProminentPressedColor() : _hovered ? GetProminentHoverColor() : GetProminentColor();
         }
         if (!EmphasisColor.IsEmpty)
         {
@@ -699,40 +734,52 @@ public sealed class ModernButton : Button
         }
         if (!EmphasisColor.IsEmpty) { return EmphasisColor; }
 
-        return Primary || Tone != UiButtonTone.Neutral
-            ? GetProminentColor()
-            : UiPalette.Border;
+        if (Tone is UiButtonTone.Success or UiButtonTone.Danger) { return GetProminentColor(); }
+        return Primary || Tone == UiButtonTone.Selected ? UiPalette.Accent : UiPalette.Border;
     }
 
     private Color GetProminentColor() => Tone switch
     {
         UiButtonTone.Success => UiPalette.SuccessButton,
         UiButtonTone.Danger => UiPalette.DangerButton,
-        _ => UiPalette.Accent,
+        UiButtonTone.Selected => UiPalette.Selection,
+        _ => UiPalette.PrimaryAction,
     };
 
     private Color GetProminentHoverColor() => Tone switch
     {
         UiButtonTone.Success => UiPalette.SuccessButtonHover,
         UiButtonTone.Danger => UiPalette.DangerButtonHover,
-        _ => UiPalette.AccentHover,
+        UiButtonTone.Selected => UiPalette.SelectionHover,
+        _ => UiPalette.PrimaryActionHover,
     };
 
     private Color GetProminentPressedColor() => Tone switch
     {
         UiButtonTone.Success => UiPalette.SuccessButtonPressed,
         UiButtonTone.Danger => UiPalette.DangerButtonPressed,
-        _ => UiPalette.AccentDark,
+        UiButtonTone.Selected => UiPalette.SelectionPressed,
+        _ => UiPalette.PrimaryActionPressed,
     };
 }
 
 public sealed class NavigationButton : Button
 {
+    private readonly System.Windows.Forms.Timer _transition = new() { Interval = 16 };
+    private long _transitionStart;
+    private float _from, _hover;
     private bool _hovered;
     private bool _selected;
 
     public NavigationButton()
     {
+        _transition.Tick += (_, _) =>
+        {
+            float progress = Math.Min(1, (Environment.TickCount64 - _transitionStart) / 100f);
+            _hover = _from + ((_hovered ? 1f : 0f) - _from) * progress * (2 - progress);
+            if (progress >= 1) { _transition.Stop(); }
+            Invalidate();
+        };
         SetStyle(
             ControlStyles.AllPaintingInWmPaint |
             ControlStyles.OptimizedDoubleBuffer |
@@ -759,23 +806,36 @@ public sealed class NavigationButton : Button
         get => _selected;
         set
         {
+            if (_selected == value) { return; }
             _selected = value;
             Invalidate();
         }
     }
 
+    private void Fade(bool hovered)
+    {
+        _hovered = hovered;
+        _transitionStart = Environment.TickCount64;
+        _from = _hover;
+        _transition.Start();
+    }
+
     protected override void OnMouseEnter(EventArgs e)
     {
-        _hovered = true;
-        Invalidate();
+        Fade(true);
         base.OnMouseEnter(e);
     }
 
     protected override void OnMouseLeave(EventArgs e)
     {
-        _hovered = false;
-        Invalidate();
+        Fade(false);
         base.OnMouseLeave(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { _transition.Dispose(); }
+        base.Dispose(disposing);
     }
 
     protected override void OnPaint(PaintEventArgs pevent)
@@ -791,17 +851,16 @@ public sealed class NavigationButton : Button
         Rectangle pill = new(UiLayoutMetrics.Pixels(this, 5), UiLayoutMetrics.Pixels(this, 3),
             ClientSize.Width - UiLayoutMetrics.Pixels(this, 11), ClientSize.Height - UiLayoutMetrics.Pixels(this, 7));
         using GraphicsPath path = SurfacePanel.CreateRoundedRectangle(pill, 12);
-        using SolidBrush fill = new(
-            _selected
-                ? UiPalette.NavigationSelected
-                : _hovered
-                    ? UiPalette.SurfaceHover
-                    : UiPalette.Sidebar);
+        using Brush fill = _selected
+            ? new LinearGradientBrush(pill, Color.FromArgb(31, 66, 108), Color.FromArgb(27, 41, 77), 18f)
+            : new SolidBrush(Color.FromArgb((int)(255 * _hover), UiPalette.SurfaceHover));
         graphics.FillPath(fill, path);
         if (_selected)
         {
-            using SolidBrush accent = new(UiPalette.Accent);
-            graphics.FillRectangle(accent, UiLayoutMetrics.Pixels(this, 11), pill.Y + UiLayoutMetrics.Pixels(this, 7),
+            using Pen outline = new(UiPalette.Border);
+            graphics.DrawPath(outline, path);
+            using SolidBrush accent = new(UiPalette.Focus);
+            graphics.FillRectangle(accent, UiLayoutMetrics.Pixels(this, 5), pill.Y + UiLayoutMetrics.Pixels(this, 7),
                 UiLayoutMetrics.Pixels(this, 3), Math.Max(1, pill.Height - UiLayoutMetrics.Pixels(this, 14)));
         }
 
@@ -813,7 +872,7 @@ public sealed class NavigationButton : Button
                 graphics,
                 Icon,
                 iconBounds,
-                _selected ? UiPalette.Accent : UiPalette.TextSecondary);
+                _selected ? UiPalette.Focus : UiPalette.TextSecondary);
         }
 
         Rectangle textBounds = new(UiLayoutMetrics.Pixels(this, 42), 0, Math.Max(0, Width - UiLayoutMetrics.Pixels(this, 49)), Height);
@@ -948,12 +1007,7 @@ public sealed class ModernDateTimeInput : UserControl
     {
         base.OnPaint(e);
         Rectangle bounds = new(0, 0, Math.Max(0, Width - 1), Math.Max(0, Height - 1));
-        using GraphicsPath path = SurfacePanel.CreateRoundedRectangle(bounds, 10);
-        using SolidBrush fill = new(UiPalette.SurfaceRaised);
-        using Pen border = new(ContainsFocus ? UiPalette.Accent : UiPalette.Border);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.FillPath(fill, path);
-        e.Graphics.DrawPath(border, path);
+        SurfacePanel.DrawSurface(e.Graphics, bounds, 10, UiPalette.SurfaceRaised, ContainsFocus ? UiPalette.Accent : UiPalette.Border);
     }
 
     protected override void Dispose(bool disposing)
@@ -1152,12 +1206,7 @@ public sealed class ModernMultilineInput : UserControl
     {
         base.OnPaint(e);
         Rectangle bounds = new(0, 0, Math.Max(0, Width - 1), Math.Max(0, Height - 1));
-        using GraphicsPath path = SurfacePanel.CreateRoundedRectangle(bounds, 10);
-        using SolidBrush fill = new(UiPalette.SurfaceRaised);
-        using Pen border = new(ContainsFocus ? UiPalette.Accent : UiPalette.Border);
-        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        e.Graphics.FillPath(fill, path);
-        e.Graphics.DrawPath(border, path);
+        SurfacePanel.DrawSurface(e.Graphics, bounds, 10, UiPalette.SurfaceRaised, ContainsFocus ? UiPalette.Accent : UiPalette.Border);
     }
 
     protected override void Dispose(bool disposing)
@@ -1255,22 +1304,24 @@ public sealed class ModernToggle : CheckBox
 
     protected override void OnEnabledChanged(EventArgs e)
     {
+        if (!Enabled) { _hovered = false; _pressed = false; }
         Invalidate();
         base.OnEnabledChanged(e);
     }
 
     protected override void OnPaint(PaintEventArgs pevent)
     {
-        if (ClientSize.Width < 32 || ClientSize.Height < 20)
-        {
-            return;
-        }
-
         Graphics graphics = pevent.Graphics;
+        // Button-style CheckBox buffers can retain the previous frame outside the pill.
+        if (Parent is SurfacePanel panel) { panel.PaintBehindChild(graphics, Bounds); }
+        else { graphics.Clear(Parent?.BackColor ?? UiPalette.Surface); }
+        if (ClientSize.Width < 32 || ClientSize.Height < 20) { return; }
+
         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        graphics.Clear(UiPalette.Surface);
-        Rectangle track = new(1, 2, ClientSize.Width - 3, ClientSize.Height - 5);
-        int radius = track.Height / 2;
+        int padX = UiLayoutMetrics.Pixels(this, 1);
+        int padY = UiLayoutMetrics.Pixels(this, 2);
+        Rectangle track = new(padX, padY, ClientSize.Width - 2 * padX - 1, ClientSize.Height - 2 * padY - 1);
+        int radius = (track.Height + 1) / 2;
         using GraphicsPath trackPath = SurfacePanel.CreateRoundedRectangle(track, radius);
         using SolidBrush background = new(GetTrackColor());
         using Pen border = new(GetTrackBorderColor());
@@ -1284,7 +1335,7 @@ public sealed class ModernToggle : CheckBox
             : track.Left + UiLayoutMetrics.Pixels(this, 3);
         Rectangle knob = new(knobX, knobY, knobDiameter, knobDiameter);
         using SolidBrush knobBrush = new(
-            Enabled ? UiPalette.TextPrimary : UiPalette.TextMuted);
+            Enabled ? Checked ? UiPalette.Success : UiPalette.TextPrimary : UiPalette.TextMuted);
         graphics.FillEllipse(knobBrush, knob);
 
         Rectangle textBounds = Checked
@@ -1387,6 +1438,7 @@ internal class ModernStepButton : Button
         get => _selected;
         set
         {
+            if (_selected == value) { return; }
             _selected = value;
             Invalidate();
         }
@@ -1423,6 +1475,7 @@ internal class ModernStepButton : Button
 
     protected override void OnEnabledChanged(EventArgs e)
     {
+        if (!Enabled) { _hovered = false; _pressed = false; }
         Invalidate();
         base.OnEnabledChanged(e);
     }
@@ -1447,7 +1500,10 @@ internal class ModernStepButton : Button
         }
 
         using GraphicsPath path = SurfacePanel.CreateRoundedRectangle(bounds, radius);
-        using SolidBrush background = new(GetFillColor());
+        Color baseColor = GetFillColor();
+        using Brush background = baseColor == UiPalette.SurfaceRaised
+            ? new LinearGradientBrush(bounds, Color.FromArgb(38, 57, 82), Color.FromArgb(26, 41, 63), 90f)
+            : new SolidBrush(baseColor);
         using Pen border = new(GetBorderColor(), OutlineWidth == 1 ? 1 : UiLayoutMetrics.Pixels(this, (int)OutlineWidth)) { Alignment = PenAlignment.Inset };
         graphics.FillPath(background, path);
         graphics.DrawPath(border, path);
@@ -1468,12 +1524,23 @@ internal class ModernStepButton : Button
         }
         else
         {
+            if (Selected && Enabled && Parent is DxBackendSelectorControl or PhoneShellSelectorControl or VideoUploadModeSelectorControl)
+            {
+                int width = TextRenderer.MeasureText(Text, Font, Size.Empty, TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width;
+                int side = UiLayoutMetrics.Pixels(this, 15);
+                if ((Width - width) / 2 >= side + UiLayoutMetrics.Pixels(this, 6))
+                {
+                    UiIcons.Draw(graphics, UiIcons.CheckMark,
+                        new Rectangle((Width - width) / 2 - side - UiLayoutMetrics.Pixels(this, 4), (Height - side) / 2, side, side),
+                        UiPalette.Focus);
+                }
+            }
             TextRenderer.DrawText(
                 graphics,
                 Text,
                 Font,
                 bounds,
-                Enabled ? ForeColor : UiPalette.TextMuted,
+                Enabled ? Selected ? UiPalette.Focus : ForeColor : UiPalette.TextMuted,
                 TextFormatFlags.HorizontalCenter |
                 TextFormatFlags.VerticalCenter |
                 TextFormatFlags.EndEllipsis |
@@ -1490,11 +1557,7 @@ internal class ModernStepButton : Button
 
         if (Selected)
         {
-            return _pressed
-                ? UiPalette.AccentDark
-                : _hovered
-                    ? UiPalette.AccentHover
-                    : UiPalette.Accent;
+            return _pressed ? UiPalette.SelectionPressed : _hovered ? UiPalette.SelectionHover : UiPalette.Selection;
         }
 
         return _pressed
@@ -1542,14 +1605,9 @@ internal sealed class RoundedValueLabel : Label
         }
 
         Graphics graphics = pevent.Graphics;
-        graphics.SmoothingMode = SmoothingMode.AntiAlias;
         Rectangle bounds = new(0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
         int radius = Math.Min(9, Math.Min(ClientSize.Width, ClientSize.Height) / 2);
-        using GraphicsPath path = SurfacePanel.CreateRoundedRectangle(bounds, radius);
-        using SolidBrush background = new(UiPalette.Sidebar);
-        using Pen border = new(UiPalette.BorderSoft);
-        graphics.FillPath(background, path);
-        graphics.DrawPath(border, path);
+        SurfacePanel.DrawSurface(graphics, bounds, radius, UiPalette.Sidebar, UiPalette.BorderSoft);
         TextRenderer.DrawText(
             graphics,
             Text,

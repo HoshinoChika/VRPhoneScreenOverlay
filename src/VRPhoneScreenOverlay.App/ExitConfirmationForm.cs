@@ -96,8 +96,8 @@ internal abstract class ExitConfirmationForm(Func<Task>? armExitDeadline = null)
         ExitCommitted = true;
         try
         {
-            OnExitCommitted();
             if (armExitDeadline is not null) { await armExitDeadline().ConfigureAwait(true); }
+            OnExitCommitted();
             await PrepareExitAsync().ConfigureAwait(true);
             if (IsDisposed || Disposing) { return; }
             _exitConfirmed = true;

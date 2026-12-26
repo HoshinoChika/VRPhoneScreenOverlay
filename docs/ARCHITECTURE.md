@@ -10,6 +10,7 @@
 | App/Composition、Program | 启动装配、诊断快照映射、资源退出 | 视频帧处理、持久化事务 |
 | Session | 手机音视频/控制生命周期、重连、设置应用与回滚 | 页面布局、HTTP 传输实现 |
 | Android | ADB 发现/配对、scrcpy 会话与有界帧读取 | UI、OpenVR |
+| Harmony | HDC 连接与工具、Java 桥、鸿蒙编码画面和控制 | 页面布局、OpenVR |
 | Media | 解码、音频处理、PICO 持续消费 | 窗体状态 |
 | SteamVR | 原生 VR 资源、GPU 呈现、交互、空间拖拽 | HTTP、诊断上传 |
 | Settings | 配置模式、校验、迁移、原子保存与分组更新 | 手机/VR 副作用 |
@@ -20,7 +21,7 @@
 | Service | 更新分发、诊断接收、统计 API；故障分域 | 客户端设备能力 |
 | Core / Contracts / Protocols / Presentation | 运行状态、基础契约、线协议、纯展示规则 | 平台实现 |
 
-Sharing 目前是禁用的占位实现，PhotoSync 是预留项目；项目存在不代表功能已实现。不要为了整理而给每个小类新建项目。
+Sharing 目前保留禁用会话。VRChat 新照片同步由 Session 的 `VrcPhotoSyncService` 与当前平台的传图入口实现，独立的 PhotoSync 项目是预留项目。
 
 ## 核心链路
 
@@ -28,17 +29,20 @@ Sharing 目前是禁用的占位实现，PhotoSync 是预留项目；项目存�
 flowchart LR
     UI[WinForms] --> Session[Session 应用服务]
     Session --> Android[Android / scrcpy]
-    Android --> Queue[LatestAndroidVideoFrameReader 有界队列]
+    Session --> Harmony[HarmonyOS / Java 桥]
+    Android --> Queue[H.264 有界队列]
+    Harmony --> Queue
     Queue --> Decoder[Media 解码器]
     Decoder --> GPU[SteamVR D3D11 呈现器]
-    GPU --> Overlay[OpenVR 手机浮窗]
+    GPU --> Desktop[桌面手机窗口]
+    GPU -->|DX11 或 DX12 桥| Overlay[OpenVR 手机浮窗]
     UI --> Settings[Settings 原子配置]
     UI --> Update[更新 / 主动诊断]
     Usage[Diagnostics.Usage 心跳] --> Network[Network HTTPS]
     Update --> Network
 ```
 
-`PhoneVideoPipelineFactory` 由启动入口传入 `PhoneOverlayService`，默认仍创建原有 OpenVR、Media Foundation、D3D11 实现。变更工厂边界不改变帧队列、关键帧恢复、解码参数或纹理槽位。资源由会话内的原有 finally 路径释放；不要提前释放工作线程仍使用的纹理。
+`PhoneOverlayService` 经 `PhoneVideoPipelineFactory` 创建解码器和 VR 呈现器。H.264 编码包保留解码依赖，过载后从有效关键帧恢复。解码后的待显示帧可以更新为最新帧。原生资源由会话负责释放，提交中的纹理保留到消费者结束使用。
 
 `PhoneMediaSessionCoordinator` 负责开始/停止、等待设备、断线重连及屏幕重启；它原有的生命周期锁和所有权保持不变。屏幕参数调整不能顺便重启手机音频。手柄与空间逻辑在 SteamVR 模块，不复制到窗体。
 
@@ -54,7 +58,7 @@ flowchart LR
 
 ## 网络与服务边界
 
-JSON 响应最多 256 KiB，实际读取字节也计数，因此不能用分块传输绕过。下载 ZIP 仍走独立下载流与自身大小/hash/签名限制。
+更新清单和排障客户端共用的短 JSON 响应读取器以实际字节数限制在 256 KiB。免费翻译元数据有独立上限。更新 ZIP 使用下载流，并单独校验大小、摘要和签名。
 
 心跳每 60 秒直连，失败等下一轮，无离线补传。服务端统计损坏时保留原文件、停用统计并记录 `USAGE_STORE_UNAVAILABLE`，不会阻止更新与诊断接口启动。不得静默把累计用户清零。
 
@@ -64,7 +68,7 @@ JSON 响应最多 256 KiB，实际读取字节也计数，因此不能用分块�
 
 ## 验证与扩展
 
-先构建解决方案，再运行架构检查与受影响的单元测试。项目引用白名单约束方向；新增的编译产物类型检查可发现 `using` 别名或短类型名绕过 HTTP/Process/OpenVR 禁止调用的情况。它不是所有行为的形式化证明，代码审查仍需检查所有权与取消路径。
+按改动涉及的边界选取测试。变更项目依赖或 UI 互操作时，架构检查核对项目引用白名单和编译产物中的类型引用，包括通过 `using` 别名或短类型名使用的 HTTP、Process 和 OpenVR 类型。所有权与取消行为由实际调用路径验证。
 
 测试使用假设备、假会话、回环 HTTP 和临时配置，不替代实际手机/VR 验收。设置事务测试用 DispatchProxy 装箱 ValueTask 是测试接口 ABI 要求，局部 CA1859 说明仅限该辅助方法。
 

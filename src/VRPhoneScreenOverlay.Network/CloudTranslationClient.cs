@@ -9,10 +9,12 @@ namespace VRPhoneScreenOverlay.Network;
 
 /// <summary>Only metadata reaches VPS. Image PUTs carry no installation or provider credential.</summary>
 public sealed class CloudTranslationClient(HttpClient http, ClientServiceConfiguration configuration,
-    Func<CancellationToken, Task<string>> getCredential) : IProgressTranslationModelClient
+    Func<CancellationToken, Task<string>> getCredential, IIncidentRecorder? incident = null) : IProgressTranslationModelClient
 {
     private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web);
+    private const int MaximumResponseBytes = 128 * 1024;
 
+    internal TimeSpan OperationTimeout { get; init; } = TimeSpan.FromMinutes(4);
     public Task<TranslationRecord> AnalyzeAsync(TranslationMode mode, TranslationFrame frame, CancellationToken cancellationToken) =>
         AnalyzeAsync(mode, frame, null, cancellationToken);
 
@@ -25,8 +27,9 @@ public sealed class CloudTranslationClient(HttpClient http, ClientServiceConfigu
         if (origin is null || origin.Scheme != "https") { throw new InvalidDataException("TRANSLATION_BUILTIN_UNAVAILABLE"); }
         Uri endpoint = new(origin, "/vrphonescreen/api/v1/translation/jobs");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromMinutes(4));
+        deadline.CancelAfter(OperationTimeout);
         string identity = await getCredential(deadline.Token).ConfigureAwait(false);
+        var responseBody = new NetworkResponseBuffer(MaximumResponseBytes);
         Guid? id = null;
         bool completed = false;
         try
@@ -37,7 +40,7 @@ public sealed class CloudTranslationClient(HttpClient http, ClientServiceConfigu
                 Convert.ToHexStringLower(MD5.HashData(frame.Bytes)), Convert.ToHexStringLower(SHA256.HashData(frame.Bytes)), frame.CapturedAt);
 #pragma warning restore CA5351
             progress?.Report(new(TranslationPhase.PreparingUpload));
-            TranslationJobCreated upload = await CallAsync<TranslationJobCreated>(HttpMethod.Post, endpoint, identity, create, deadline.Token).ConfigureAwait(false);
+            TranslationJobCreated upload = await CallAsync<TranslationJobCreated>(HttpMethod.Post, endpoint, identity, create, responseBody, deadline.Token).ConfigureAwait(false);
             id = upload.JobId;
             if (upload.JobId == Guid.Empty || upload.Parts is null || upload.Parts.Count > 64 || upload.ExpiresAt <= DateTimeOffset.UtcNow)
             { throw new InvalidDataException("TRANSLATION_UPLOAD_INVALID"); }
@@ -61,7 +64,7 @@ public sealed class CloudTranslationClient(HttpClient http, ClientServiceConfigu
             if (upload.Parts.Count > 0 && offset != frame.Bytes.Length) { throw new InvalidDataException("TRANSLATION_UPLOAD_INVALID"); }
             Uri jobUri = new(endpoint.AbsoluteUri + "/" + upload.JobId.ToString("D"));
             progress?.Report(new(TranslationPhase.ConfirmingUpload));
-            TranslationJobStatus status = await CallAsync<TranslationJobStatus>(HttpMethod.Post, new(jobUri.AbsoluteUri + "/complete"), identity, null, deadline.Token).ConfigureAwait(false);
+            TranslationJobStatus status = await CallAsync<TranslationJobStatus>(HttpMethod.Post, new(jobUri.AbsoluteUri + "/complete"), identity, null, responseBody, deadline.Token).ConfigureAwait(false);
             bool translationReported = false;
             while (true)
             {
@@ -85,7 +88,7 @@ public sealed class CloudTranslationClient(HttpClient http, ClientServiceConfigu
                 bool waitForResult = status.Phase is TranslationJobPhase.Uploaded or TranslationJobPhase.Recognizing && status.SupportsResultWait;
                 if (!waitForResult) { await Task.Delay(TimeSpan.FromSeconds(1), deadline.Token).ConfigureAwait(false); }
                 status = await CallAsync<TranslationJobStatus>(uploading ? HttpMethod.Post : HttpMethod.Get,
-                    uploading ? new(jobUri.AbsoluteUri + "/complete") : waitForResult ? new(jobUri.AbsoluteUri + "?wait=true") : jobUri, identity, null, deadline.Token).ConfigureAwait(false);
+                    uploading ? new(jobUri.AbsoluteUri + "/complete") : waitForResult ? new(jobUri.AbsoluteUri + "?wait=true") : jobUri, identity, null, responseBody, deadline.Token).ConfigureAwait(false);
             }
         }
         finally
@@ -101,22 +104,42 @@ public sealed class CloudTranslationClient(HttpClient http, ClientServiceConfigu
         }
     }
 
-    private async Task<T> CallAsync<T>(HttpMethod method, Uri uri, string identity, object? body, CancellationToken token)
+    private async Task<T> CallAsync<T>(HttpMethod method, Uri uri, string identity, object? body, NetworkResponseBuffer responseBody, CancellationToken token)
     {
+        bool retryingLookup = false;
         for (int attempt = 0; ; attempt++)
         {
-            try { return await CallOnceAsync<T>(method, uri, identity, body, token).ConfigureAwait(false); }
+            try
+            {
+                T result = await CallOnceAsync<T>(method, uri, identity, body, responseBody, token).ConfigureAwait(false);
+                if (retryingLookup) { await RecordLookupAsync("recovered", attempt + 1).ConfigureAwait(false); }
+                return result;
+            }
             catch (BusyException error)
             {
                 if (attempt >= 3) { throw new InvalidDataException("TRANSLATION_RATE_LIMITED"); }
                 await Task.Delay(error.Delay, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (method == HttpMethod.Get && !token.IsCancellationRequested)
+            {
+                retryingLookup = true;
+                await RecordLookupAsync(attempt < 3 ? "timeout" : "exhausted", attempt + 1).ConfigureAwait(false);
+                if (attempt >= 3) { throw; }
+                await Task.Delay(TimeSpan.FromMilliseconds(500 * (attempt + 1)), token).ConfigureAwait(false);
             }
             catch (HttpRequestException) when (attempt < 3)
             { await Task.Delay(TimeSpan.FromMilliseconds(500 * (attempt + 1)), token).ConfigureAwait(false); }
         }
     }
 
-    private async Task<T> CallOnceAsync<T>(HttpMethod method, Uri uri, string identity, object? body, CancellationToken token)
+    private async ValueTask RecordLookupAsync(string phase, int attempt)
+    {
+        if (incident is null) { return; }
+        try { await incident.CheckpointAsync(new("translation-result-lookup", phase, $"attempt={attempt}"), CancellationToken.None).ConfigureAwait(false); }
+        catch (Exception) { /* Diagnostics must not change a translation result. */ }
+    }
+
+    private async Task<T> CallOnceAsync<T>(HttpMethod method, Uri uri, string identity, object? body, NetworkResponseBuffer responseBody, CancellationToken token)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
@@ -132,17 +155,9 @@ public sealed class CloudTranslationClient(HttpClient http, ClientServiceConfigu
             throw new BusyException(wait < TimeSpan.Zero ? TimeSpan.Zero : wait);
         }
         if (!response.IsSuccessStatusCode) { throw new InvalidDataException("TRANSLATION_BUILTIN_UNAVAILABLE"); }
-        await using Stream stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
-        byte[] bytes = new byte[128 * 1024 + 1];
-        int length = 0;
-        while (length < bytes.Length)
-        {
-            int read = await stream.ReadAsync(bytes.AsMemory(length), deadline.Token).ConfigureAwait(false);
-            if (read == 0) { break; }
-            length += read;
-        }
-        if (length == bytes.Length) { throw new InvalidDataException("TRANSLATION_RESPONSE_TOO_LARGE"); }
-        try { return JsonSerializer.Deserialize<T>(bytes.AsSpan(0, length), _json) ?? throw new InvalidDataException("TRANSLATION_RESPONSE_INVALID"); }
+        ReadOnlyMemory<byte> bytes = await responseBody.ReadAsync(response.Content, deadline.Token).ConfigureAwait(false);
+        if (bytes.Length > MaximumResponseBytes) { throw new InvalidDataException("TRANSLATION_RESPONSE_TOO_LARGE"); }
+        try { return JsonSerializer.Deserialize<T>(bytes.Span, _json) ?? throw new InvalidDataException("TRANSLATION_RESPONSE_INVALID"); }
         catch (JsonException) { throw new InvalidDataException("TRANSLATION_RESPONSE_INVALID"); }
     }
 

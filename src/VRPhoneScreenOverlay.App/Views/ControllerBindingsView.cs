@@ -5,18 +5,14 @@ namespace VRPhoneScreenOverlay.App.Views;
 public partial class ControllerBindingsView : UserControl
 {
     private readonly List<ControllerBindingChoice> _choices = [.. OpenVrBindingGuide.Choices];
-    private ControllerBindingGuide? _pendingGuide;
-    private (OpenVrBindingHealthState State, bool Show, string Message)? _pendingNotice;
-    internal bool IsRestoringDefaults { get; private set; }
     public ControllerBindingsView()
     {
         InitializeComponent();
-        openBindingsButton.SetBundledApplicationIcon(BundledApplicationIcon.Steam);
     }
     internal BindingGuideSelectorControl ControllerSelector => controllerSelector;
-    internal ModernButton OpenBindingsButton => openBindingsButton;
     internal ModernButton RestoreBindingsButton => restoreBindingsButton;
-    internal ControllerHandSelectorControl HandSelector => handSelector;
+    internal ControllerShortcutEditor KeyEditor => instructions;
+    internal ModernButton SaveKeysButton => saveKeysButton;
     internal Label OperationStatus => status;
     internal ModernButton RefreshButton => refreshButton;
     internal SteamVrBindingNotice BindingNotice => bindingNotice;
@@ -34,36 +30,6 @@ public partial class ControllerBindingsView : UserControl
     }
 
     internal void SetGuide(ControllerBindingGuide guide)
-    {
-        if (IsRestoringDefaults) { _pendingGuide = guide; return; }
-        ApplyGuide(guide, updateStatus: true);
-    }
-
-    internal void BeginRestoreDefaults()
-    {
-        IsRestoringDefaults = true;
-        _pendingGuide = null;
-        _pendingNotice = null;
-    }
-
-    internal void EndRestoreDefaults()
-    {
-        IsRestoringDefaults = false;
-        if (_pendingGuide is { } guide) { ApplyGuide(guide, updateStatus: false); }
-        if (_pendingNotice is { } notice) { bindingNotice.UpdateNotice(notice.State, notice.Show, notice.Message); }
-        _pendingGuide = null;
-        _pendingNotice = null;
-    }
-
-    internal void UpdateBindingNotice(OpenVrBindingHealthState state, bool show, string message)
-    {
-        // One latest-value presentation slot. Input/media services keep running;
-        // background notices cannot move the instruction area during a reset.
-        if (IsRestoringDefaults) { _pendingNotice = (state, show, message); return; }
-        bindingNotice.UpdateNotice(state, show, message);
-    }
-
-    private void ApplyGuide(ControllerBindingGuide guide, bool updateStatus)
     {
         if (guide.SelectionKey is { } selectionKey)
         {
@@ -92,8 +58,13 @@ public partial class ControllerBindingsView : UserControl
             }
             controllerSelector.SetNodes(_choices.Select(value => new FixedChoiceNode<string>(value.Key, value.Label)), choice.Key);
         }
-        string source = guide.Source == "已保存绑定 · 缓存" ? "上次保存的绑定" : guide.Source;
-        if (updateStatus && status.Text != source) { status.Text = source; }
-        instructions.SetGuide(guide);
+        if (guide.Entries.Count == 0 && !string.IsNullOrWhiteSpace(guide.Message))
+        {
+            status.Text = guide.Message;
+            status.ForeColor = UiPalette.Danger;
+        }
+        else if (status.Text is "正在读取绑定…" or "绑定读取失败，请刷新重试。")
+        { status.Text = ""; }
+        instructions.SetControllerType(guide.ControllerType);
     }
 }

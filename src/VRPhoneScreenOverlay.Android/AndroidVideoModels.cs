@@ -57,8 +57,17 @@ public interface IAndroidVideoSession : IAsyncDisposable
     public ValueTask<AndroidVideoStreamItem> ReadNextAsync(CancellationToken cancellationToken);
 }
 
+public interface IVideoDependencyRecovery
+{
+    public ValueTask RecoverKeyFrameAsync(CancellationToken cancellationToken);
+}
+
 public interface IAndroidVideoSessionFactory
 {
+    // Null means this backend owns its own sizing. (0, 0) means Android could not report a size.
+    public ValueTask<(int Width, int Height)?> ReadDisplaySizeAsync(string? deviceKey, CancellationToken token) =>
+        ValueTask.FromResult<(int, int)?>(null);
+
     public ValueTask<IAndroidVideoSession> OpenAsync(
         string? deviceKey,
         AndroidVideoOptions options,
@@ -85,7 +94,7 @@ public sealed class AndroidVideoStreamItem : IDisposable
 {
     private IDisposable? _owner;
 
-    internal AndroidVideoStreamItem(
+    public AndroidVideoStreamItem(
         AndroidVideoStreamItemKind kind,
         int width,
         int height,

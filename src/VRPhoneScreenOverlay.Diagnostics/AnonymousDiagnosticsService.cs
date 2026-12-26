@@ -430,8 +430,9 @@ internal static class DiagnosticBundleBuilder
             {
                 progress?.Report(new("正在附加已同意上传的内存现场", 0, memory.Bytes));
                 await using FileStream source = new(memory.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (source.Length != memory.Bytes) { throw new IOException("Approved memory attachment changed."); }
                 string actualHash = Convert.ToHexStringLower(await SHA256.HashDataAsync(source, cancellationToken).ConfigureAwait(false));
-                if (source.Length != memory.Bytes || actualHash != memory.Sha256)
+                if (actualHash != memory.Sha256)
                 { throw new IOException("Approved memory attachment changed."); }
                 source.Position = 0;
                 await using (Stream entry = await archive.CreateEntry("memory/capture.zip", CompressionLevel.NoCompression)
@@ -677,26 +678,18 @@ internal static class DiagnosticBundleBuilder
         int lines = 0, invalid = 0, outside = 0, unknown = 0;
         long written = 0;
         DateTimeOffset? first = null, last = null;
+        DiagnosticSanitizer sanitizer = new();
         while (await reader.ReadLineAsync(token).ConfigureAwait(false) is { } line)
         {
             token.ThrowIfCancellationRequested();
-            string sanitized = DiagnosticSanitizer.SanitizeJsonLine(line);
-            bool knownTime = false;
-            try
+            string sanitized = sanitizer.SanitizeJsonLine(line, out DateTimeOffset? timestamp);
+            if (timestamp is { } time)
             {
-                using JsonDocument document = JsonDocument.Parse(sanitized);
-                if (document.RootElement.ValueKind == JsonValueKind.Object &&
-                    document.RootElement.TryGetProperty("timestamp", out JsonElement stamp) &&
-                    stamp.ValueKind == JsonValueKind.String && stamp.TryGetDateTimeOffset(out DateTimeOffset time))
-                {
-                    knownTime = true;
-                    if (time < start || time > end) { outside++; continue; }
-                    first = first is null || time < first ? time : first;
-                    last = last is null || time > last ? time : last;
-                }
+                if (time < start || time > end) { outside++; continue; }
+                first = first is null || time < first ? time : first;
+                last = last is null || time > last ? time : last;
             }
-            catch (JsonException) { }
-            if (!knownTime) { unknown++; }
+            else { unknown++; }
             if (sanitized.Contains("DIAGNOSTIC_LOG_LINE_INVALID", StringComparison.Ordinal)) { invalid++; }
             await writer.WriteLineAsync(sanitized.AsMemory(), token).ConfigureAwait(false);
             lines++; written += Encoding.UTF8.GetByteCount(sanitized) + writer.NewLine.Length;
@@ -717,21 +710,23 @@ internal static class DiagnosticBundleBuilder
         await using Stream stream = await entry.OpenAsync(cancellationToken)
             .ConfigureAwait(false);
         JsonNode? node = JsonSerializer.SerializeToNode(value, _jsonOptions);
-        DiagnosticSanitizer.Sanitize(node);
+        new DiagnosticSanitizer().Sanitize(node);
         await JsonSerializer.SerializeAsync(stream, node, _jsonOptions, cancellationToken)
             .ConfigureAwait(false);
     }
 }
 
-internal static partial class DiagnosticSanitizer
+internal sealed partial class DiagnosticSanitizer
 {
+    private (string Path, string Replacement)[]? _directories;
     private static readonly JsonSerializerOptions _lineJsonOptions = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
-    public static string SanitizeJsonLine(string line)
+    internal string SanitizeJsonLine(string line, out DateTimeOffset? timestamp)
     {
+        timestamp = null;
         try
         {
             JsonNode? node = JsonNode.Parse(line);
@@ -740,7 +735,13 @@ internal static partial class DiagnosticSanitizer
                 node = JsonValue.Create(SanitizeText(rootText));
             }
             Sanitize(node);
-            return node?.ToJsonString(_lineJsonOptions) ?? string.Empty;
+            string sanitized = node?.ToJsonString(_lineJsonOptions) ?? string.Empty;
+            if (node is JsonObject obj && obj["timestamp"] is JsonValue stamp)
+            {
+                JsonElement value = stamp.TryGetValue(out JsonElement parsed) ? parsed : JsonSerializer.SerializeToElement(stamp, _lineJsonOptions);
+                if (value.ValueKind == JsonValueKind.String && value.TryGetDateTimeOffset(out DateTimeOffset time)) { timestamp = time; }
+            }
+            return sanitized;
         }
         catch (Exception exception) when (exception is JsonException or ArgumentException)
         {
@@ -750,22 +751,24 @@ internal static partial class DiagnosticSanitizer
         }
     }
 
-    public static void Sanitize(JsonNode? node)
+    public void Sanitize(JsonNode? node)
     {
         if (node is JsonObject obj)
         {
-            foreach ((string key, JsonNode? value) in obj.ToArray())
+            for (int index = 0; index < obj.Count; index++)
             {
+                (string key, JsonNode? value) = obj.GetAt(index);
                 if (value is not null && SensitiveFieldPattern().IsMatch(key))
                 {
-                    obj[key] = "<redacted>";
+                    obj.SetAt(index, "<redacted>");
                     continue;
                 }
                 if (value is JsonValue jsonValue &&
                     jsonValue.TryGetValue(out string? text) &&
                     text is not null)
                 {
-                    obj[key] = SanitizeText(text);
+                    string sanitized = SanitizeText(text);
+                    if (text != sanitized) { obj.SetAt(index, sanitized); }
                 }
                 else
                 {
@@ -780,7 +783,8 @@ internal static partial class DiagnosticSanitizer
                 JsonNode? value = array[index];
                 if (value is JsonValue jsonValue && jsonValue.TryGetValue(out string? text) && text is not null)
                 {
-                    array[index] = SanitizeText(text);
+                    string sanitized = SanitizeText(text);
+                    if (text != sanitized) { array[index] = sanitized; }
                 }
                 else
                 {
@@ -790,10 +794,10 @@ internal static partial class DiagnosticSanitizer
         }
     }
 
-    internal static string SanitizeText(string value)
+    internal string SanitizeText(string value)
     {
         string sanitized = value;
-        foreach ((string path, string replacement) in SensitiveDirectories())
+        foreach ((string path, string replacement) in _directories ??= SensitiveDirectories())
         {
             if (!string.IsNullOrWhiteSpace(path))
             {
@@ -822,19 +826,13 @@ internal static partial class DiagnosticSanitizer
     [GeneratedRegex(@"(?i)\b(pairing[_-]?code|pair[_-]?code)\s*[:=]\s*[^\s,;]+")]
     private static partial Regex PairingCodePattern();
 
-    private static IEnumerable<(string Path, string Replacement)> SensitiveDirectories()
-    {
-        yield return (
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "<user-profile>");
-        yield return (
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "<local-data>");
-        yield return (
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            "<documents>");
-        yield return (Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar), "<temp>");
-    }
+    private static (string Path, string Replacement)[] SensitiveDirectories() =>
+    [
+        (Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "<user-profile>"),
+        (Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "<local-data>"),
+        (Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "<documents>"),
+        (Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar), "<temp>"),
+    ];
 
     [GeneratedRegex(
         @"(?i)\b(token|password|passwd|secret|api[_-]?key|authorization)\s*[:=]\s*[^\s,;\""']{4,}")]

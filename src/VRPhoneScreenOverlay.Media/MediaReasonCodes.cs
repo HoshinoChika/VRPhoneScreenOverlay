@@ -24,6 +24,8 @@ public static class MediaReasonCodes
     /// <summary><c>AUDIO_RECOVERY_EXHAUSTED</c></summary>
     public const string AudioRecoveryExhausted = "AUDIO_RECOVERY_EXHAUSTED";
 
+    public const string AudioCaptureReady = "AUDIO_CAPTURE_READY";
+
     /// <summary><c>AUDIO_START_ENDED</c></summary>
     public const string AudioStartEnded = "AUDIO_START_ENDED";
 

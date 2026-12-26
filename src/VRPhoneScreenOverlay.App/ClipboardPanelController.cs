@@ -6,6 +6,7 @@ namespace VRPhoneScreenOverlay.App;
 
 internal sealed class ClipboardPanelController : IAsyncDisposable
 {
+    private const string Unsupported = "不支持该链接解析";
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _worker;
     private string? _failureCode;
@@ -40,7 +41,8 @@ internal sealed class ClipboardPanelController : IAsyncDisposable
         Task active = Task.CompletedTask;
         bool paintedBusy = false;
         // One active operation and one latest-wins pending item; no growing auto-request queue.
-        Guid observedHead = store.Snapshot.Entries.FirstOrDefault()?.Id ?? Guid.Empty;
+        var snapshot = store.Snapshot;
+        Guid observedHead = snapshot.Entries.FirstOrDefault()?.Id ?? Guid.Empty;
         PhoneClipboardEntry? pending = null;
         ClipboardPreferences? pendingPreferences = null;
         CancellationTokenSource? automatic = null;
@@ -51,7 +53,7 @@ internal sealed class ClipboardPanelController : IAsyncDisposable
         {
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
-                var snapshot = store.Snapshot;
+                snapshot = store.SnapshotSince(snapshot.Revision) ?? snapshot;
                 PhoneClipboardEntry? latest = snapshot.Entries.FirstOrDefault();
                 if (latest is not null && latest.Id != observedHead)
                 {
@@ -64,7 +66,7 @@ internal sealed class ClipboardPanelController : IAsyncDisposable
                 if (active.IsCompleted && automatic is not null) { automatic.Dispose(); automatic = null; }
                 bool repaint = paintedPress != channel.Pressed || paintedBusy != !active.IsCompleted;
                 int requestedScroll = channel.TakeScroll();
-                if (requestedScroll >= 0) { scroll = requestedScroll; repaint = true; }
+                if (requestedScroll >= 0 && requestedScroll != scroll) { scroll = requestedScroll; repaint = true; }
                 ClipboardPanelHit? command = channel.Take();
                 if (command is not null && channel.IsPhoneConnected && snapshot.Connected)
                 {
@@ -97,7 +99,7 @@ internal sealed class ClipboardPanelController : IAsyncDisposable
                 }
                 if (snapshot.Revision != paintedRevision && Environment.TickCount64 - lastRefresh >= 1000) { repaint = true; }
                 if (!repaint && paintedRevision >= 0) { continue; }
-                snapshot = store.Snapshot;
+                snapshot = store.SnapshotSince(snapshot.Revision) ?? snapshot;
                 Guid head = snapshot.Entries.FirstOrDefault()?.Id ?? Guid.Empty;
                 if (head != newest) { newest = head; scroll = 0; }
                 expanded.IntersectWith(snapshot.Entries.Select(item => item.Id));
@@ -121,8 +123,9 @@ internal sealed class ClipboardPanelController : IAsyncDisposable
         ClipboardPreferences preferences, ClipboardConfigurationStore configuration, IVideoLinkResolver resolver,
         Func<string, CancellationToken, Task> copy, Func<string, Func<bool>, CancellationToken, Task>? guardedCopy, CancellationToken token)
     {
+        bool copying = preferences.AutoCopy;
         bool Current() => !token.IsCancellationRequested && configuration.Preferences == preferences &&
-            store.Snapshot.Entries.FirstOrDefault()?.Id == entry.Id;
+            store.IsLatest(entry.Id);
         async Task CopyAsync(string text)
         {
             if (!Current()) { return; }
@@ -135,18 +138,21 @@ internal sealed class ClipboardPanelController : IAsyncDisposable
             timeout.CancelAfter(TimeSpan.FromSeconds(90));
             if (preferences.AutoCopy) { await CopyAsync(entry.Text).ConfigureAwait(false); }
             if (!Current()) { return; }
-            if (preferences.AutoParse && entry.Url is not null && resolver.Supports(entry.Url))
+            if (preferences.AutoParse && entry.Url is not null)
             {
+                copying = false;
                 store.Update(entry.Id, "正在自动解析…", true);
-                string result = await resolver.ResolveAsync(entry.Url, timeout.Token).ConfigureAwait(false);
+                string? result = await resolver.ResolveAsync(entry.Url, timeout.Token).ConfigureAwait(false);
                 if (!Current()) { return; }
+                if (result is null) { store.Update(entry.Id, Unsupported, false); return; }
+                copying = true;
                 await CopyAsync(result).ConfigureAwait(false);
                 if (Current()) { store.Update(entry.Id, "播放链接已自动复制到电脑", false); }
             }
             else if (preferences.AutoCopy) { store.Update(entry.Id, "已自动复制到电脑剪贴板", false); }
         }
         catch (OperationCanceledException) { store.Update(entry.Id, "自动操作已取消或超时", false); }
-        catch (Exception) { store.Update(entry.Id, "自动操作未完成，原内容保留，可手动重试", false); }
+        catch (Exception exception) { store.Update(entry.Id, FailureMessage(exception, copying), false); }
         finally
         {
             if (!Current()) { store.Update(entry.Id, "已跳过旧内容的自动操作", false); }
@@ -162,29 +168,24 @@ internal sealed class ClipboardPanelController : IAsyncDisposable
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(90));
-            string text = copying ? entry.Text : entry.Url is not null
+            string? text = copying ? entry.Text : entry.Url is not null
                 ? await resolver.ResolveAsync(entry.Url, timeout.Token).ConfigureAwait(false)
-                : throw new InvalidOperationException("VIDEO_URL_UNSUPPORTED");
+                : null;
+            if (text is null) { store.Update(entry.Id, Unsupported, false); return; }
             copying = true;
             await copy(text, timeout.Token).ConfigureAwait(false);
             store.Update(entry.Id, action == ClipboardPanelAction.Copy ? "已复制到电脑剪贴板" : "播放链接已复制到电脑剪贴板", false);
         }
         catch (OperationCanceledException) { store.Update(entry.Id, "操作已取消或超时，未完成复制", false); }
-        catch (Exception exception)
-        {
-            string message = copying ? "电脑剪贴板暂时不可用，请重试" : exception.Message switch
-            {
-                "VIDEO_PLATFORM_UNSUPPORTED" => "暂不支持这个网站；支持B站、抖音和媒体直链",
-                "VIDEO_WEBSITE_QUOTA" => "解析网站今日免费额度已用完，请稍后或明天再试",
-                "VIDEO_WEBSITE_USER_ACTION" => "网站要求用户确认或付费，本软件未自动继续",
-                "VIDEO_WEBSITE_CHANGED" => "解析网站协议已变化，请等待适配更新",
-                "VIDEO_RATE_LIMITED" => "解析请求过于频繁，请稍后再试",
-                "VIDEO_SINGLE_STREAM_UNAVAILABLE" => "未取得音视频完整的单一播放链接",
-                _ => "解析未成功，请检查网络或链接后重试",
-            };
-            store.Update(entry.Id, message, false);
-        }
+        catch (Exception exception) { store.Update(entry.Id, FailureMessage(exception, copying), false); }
     }
+
+    private static string FailureMessage(Exception exception, bool copying)
+    {
+        if (copying) { return "电脑剪贴板暂时不可用，请重试"; }
+        return exception.Message == "VIDEO_RESOLVER_BUSY" ? "解析服务繁忙，请稍后重试" : "链接解析失败，已保留原内容";
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _stop.CancelAsync().ConfigureAwait(false);

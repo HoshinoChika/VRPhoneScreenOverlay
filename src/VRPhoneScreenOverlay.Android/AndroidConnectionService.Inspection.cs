@@ -22,7 +22,14 @@ internal sealed partial class AndroidConnectionService : IAndroidConnectionInspe
             if (wireless)
             {
                 // Only the most recently connected saved target, never an arbitrary model-provided destination.
-                string? endpoint = saved.OrderByDescending(d => d.LastConnectedAt).FirstOrDefault()?.Endpoint;
+                SavedAndroidConnection? recent = saved.OrderByDescending(d => d.LastConnectedAt).FirstOrDefault();
+                string? endpoint = recent?.Endpoint;
+                if (recent?.ServiceName is { } service)
+                {
+                    string? services = await ReadConnectServicesAsync(service, deadline.Token).ConfigureAwait(false);
+                    string[] endpoints = ConnectionPreferencesStore.ResolveEndpoints(service, services);
+                    if (endpoints.Length != 0) { endpoint = endpoints.Length == 1 ? endpoints[0] : null; }
+                }
                 reachability = "no_saved_endpoint";
                 if (endpoint is not null && IPEndPoint.TryParse(endpoint, out IPEndPoint? address))
                 {

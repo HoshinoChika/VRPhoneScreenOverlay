@@ -8,6 +8,8 @@ public interface IAndroidControlSession : IAsyncDisposable
     public ServerOutputDiagnostic? ServerOutput => null;
     public ControlGeometryDiagnostic? Geometry => null;
     public bool SupportsGeometryRefresh => false;
+    // One periodic producer per session. The writer applies the result in command order.
+    public ValueTask PrepareGeometryRefreshAsync(CancellationToken token) => ValueTask.CompletedTask;
     public async ValueTask<PhoneInputWriteResult> SendWithResultAsync(PhoneInputCommand command, CancellationToken cancellationToken)
     {
         await SendAsync(command, cancellationToken).ConfigureAwait(false);
@@ -23,6 +25,9 @@ public interface IAndroidControlSession : IAsyncDisposable
 
 public interface IAndroidControlSessionFactory
 {
+    public ValueTask<IAndroidControlSession> OpenDesktopAsync(string? deviceKey, CancellationToken cancellationToken) =>
+        OpenAsync(deviceKey, cancellationToken);
+
     public ValueTask<IAndroidControlSession> OpenAsync(
         string? deviceKey,
         CancellationToken cancellationToken);

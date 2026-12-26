@@ -11,8 +11,14 @@ internal static class OpenVrInputCaptureProfiles
     // Reads driver metadata without modifying any driver or user binding file.
     public static async Task EnrichAsync(CancellationToken cancellationToken, OpenVrControllerHand? preparedHand = null)
     {
+        await EnrichHandAsync(OpenVrControllerHand.Left, cancellationToken).ConfigureAwait(false);
+        await EnrichHandAsync(OpenVrControllerHand.Right, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task EnrichHandAsync(OpenVrControllerHand hand, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         CVRSystem system = OpenVR.System;
-        OpenVrControllerHand hand = preparedHand ?? OpenVrControllerPreferences.Load();
         uint device = system.GetTrackedDeviceIndexForControllerRole(hand == OpenVrControllerHand.Left
             ? ETrackedControllerRole.LeftHand : ETrackedControllerRole.RightHand);
         if (device == OpenVR.k_unTrackedDeviceIndexInvalid) { return; }

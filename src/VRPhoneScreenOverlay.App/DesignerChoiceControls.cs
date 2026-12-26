@@ -72,35 +72,55 @@ public sealed class PlayspaceMultiplierSelectorControl : FixedStepSelector<int>
     }
 }
 
-[ToolboxItem(true)]
-public sealed class VideoResolutionSelectorControl : FixedStepSelector<VideoResolutionProfile>
+public class FixedChoiceDropDown<T> : ModernDropDown where T : notnull
 {
-    public VideoResolutionSelectorControl()
-        : base(210)
+    private FixedChoiceNode<T>[] _nodes = [];
+
+    public void SetNodes(IEnumerable<FixedChoiceNode<T>> nodes, T selectedValue)
     {
-        Size = new Size(256, 38);
+        ArgumentNullException.ThrowIfNull(nodes);
+        var values = nodes.ToArray();
+        ArgumentOutOfRangeException.ThrowIfZero(values.Length);
+        // Device notifications refresh the resolution profiles even while the user is choosing.
+        if (!_nodes.SequenceEqual(values))
+        {
+            _nodes = values;
+            SetItems(values.Select(node => node.DisplayText));
+        }
+        if (!SelectValue(selectedValue)) { SelectedIndex = 0; }
+    }
+
+    public bool SelectValue(T value)
+    {
+        int index = Array.FindIndex(_nodes, node => EqualityComparer<T>.Default.Equals(value, node.Value));
+        if (index < 0) { return false; }
+        if (SelectedIndex != index) { SelectedIndex = index; }
+        return true;
+    }
+
+    public bool TryGetSelectedValue(out T value)
+    {
+        if (SelectedIndex < 0) { value = default!; return false; }
+        value = _nodes[SelectedIndex].Value;
+        return true;
     }
 }
 
 [ToolboxItem(true)]
-public sealed class VideoBitrateSelectorControl : FixedStepSelector<int>
+public sealed class VideoResolutionSelectorControl : FixedChoiceDropDown<VideoResolutionProfile>
 {
-    public VideoBitrateSelectorControl()
-        : base(210)
-    {
-        Size = new Size(256, 38);
-    }
+    internal static string FormatChoice(VideoResolutionProfile profile) =>
+        profile.Percent == 100
+            ? $"原生 {profile.ExpectedWidth}×{profile.ExpectedHeight}"
+            : $"{(profile.IsApproximate ? "约" : string.Empty)}{profile.Percent}% " +
+              $"{profile.ExpectedWidth}×{profile.ExpectedHeight}";
 }
 
 [ToolboxItem(true)]
-public sealed class VideoFrameRateSelectorControl : FixedStepSelector<int>
-{
-    public VideoFrameRateSelectorControl()
-        : base(210)
-    {
-        Size = new Size(256, 38);
-    }
-}
+public sealed class VideoBitrateSelectorControl : FixedChoiceDropDown<int> { }
+
+[ToolboxItem(true)]
+public sealed class VideoFrameRateSelectorControl : FixedChoiceDropDown<int> { }
 
 [ToolboxItem(true)]
 public sealed class PlayspaceResetSelectorControl : FixedSegmentSelector<bool>
@@ -166,6 +186,24 @@ public sealed class WirelessPairingMethodSelectorControl : UserControl
 }
 
 [ToolboxItem(true)]
+public sealed class DxBackendSelectorControl : FixedSegmentSelector<int>
+{
+    public DxBackendSelectorControl() : base(406, 36, segmentGap: 8)
+    {
+        SetNodes([new(0, "DX11（默认）"), new(1, "DX12")], 0);
+    }
+}
+
+[ToolboxItem(true)]
+public sealed class PhoneShellSelectorControl : FixedSegmentSelector<bool>
+{
+    public PhoneShellSelectorControl() : base(406, 36, segmentGap: 8)
+    {
+        SetNodes([new(true, "简约"), new(false, "华丽")], false);
+    }
+}
+
+[ToolboxItem(true)]
 public sealed class VideoUploadModeSelectorControl : FixedSegmentSelector<int>
 {
     public VideoUploadModeSelectorControl() : base(510, 38, segmentGap: 8)
@@ -178,29 +216,11 @@ public sealed class VideoUploadModeSelectorControl : FixedSegmentSelector<int>
         {
             int index = (int)button.Tag!;
             button.Name = "uploadOption" + index.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            ContextHelpIcon help = new() { Name = names[index], HelpText = descriptions[index], AccessibleName = button.Text + "说明" };
+            ButtonTextHelpIcon help = new() { Name = names[index], HelpText = descriptions[index], AccessibleName = button.Text + "说明" };
             button.Controls.Add(help);
-            button.SizeChanged += (_, _) => ArrangeHelp(button, help);
-            button.FontChanged += (_, _) => ArrangeHelp(button, help);
-            ArrangeHelp(button, help);
         }
     }
-    internal void ArrangeHelpIcons()
-    {
-        foreach (ModernStepButton button in Controls.OfType<ModernStepButton>())
-        {
-            foreach (ContextHelpIcon help in button.Controls.OfType<ContextHelpIcon>()) { ArrangeHelp(button, help); }
-        }
-    }
-    private static void ArrangeHelp(Button button, ContextHelpIcon help)
-    {
-        int size = UiLayoutMetrics.Pixels(button, 22);
-        int textWidth = TextRenderer.MeasureText(button.Text, button.Font, Size.Empty,
-            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width;
-        help.SetBounds((button.Width + textWidth) / 2 + UiLayoutMetrics.Pixels(button, 2),
-            (button.Height - size) / 2, size, size);
 
-    }
     [Browsable(false)]
     [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
     public int SelectedIndex

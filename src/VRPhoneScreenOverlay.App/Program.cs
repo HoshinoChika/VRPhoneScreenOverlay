@@ -6,7 +6,6 @@ using VRPhoneScreenOverlay.Media;
 using VRPhoneScreenOverlay.Network;
 using VRPhoneScreenOverlay.Session;
 using VRPhoneScreenOverlay.Settings;
-using VRPhoneScreenOverlay.Sharing;
 using VRPhoneScreenOverlay.SteamVR;
 using VRPhoneScreenOverlay.Update;
 
@@ -17,6 +16,18 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == SoftwareDataHandoff.Command)
+        {
+            if (SoftwareDataHandoff.Parse(args) is not { } request) { return 2; }
+            ApplicationConfiguration.Initialize();
+            bool stopped;
+            try { request.WaitForExitAsync(CancellationToken.None).GetAwaiter().GetResult(); stopped = true; }
+            catch (Exception) { stopped = false; }
+            using ApplicationInstance? cleanupLease = ApplicationInstance.TryAcquire();
+            using SoftwareDataResultForm review = new(SoftwareDataCleanup.CreateDefault(), request.Scope, request.OldInstallation, stopped && cleanupLease is not null);
+            Application.Run(review);
+            return 0;
+        }
         if (args.Length >= 1 && args[0] == "--translation-capture")
         {
             int range = 65;
@@ -25,14 +36,54 @@ internal static class Program
             { return 1; }
             return OpenVrTranslationCapture.RunIsolatedCapture(range, args.Length == 3);
         }
+        return ManagedStartupBoundary.Run(() => RunNormalApplication(args),
+            error => StartupFailureReport.RecordAsync(error).GetAwaiter().GetResult(),
+            saved =>
+            {
+                using StartupFailureForm failure = new(saved);
+                Application.Run(failure);
+            });
+    }
+
+    private static int RunNormalApplication(string[] args)
+    {
+        ApplicationConfiguration.Initialize();
+        using ApplicationInstance? instance = ApplicationInstance.TryAcquire(waitForCommittedExit: args.Length == 0);
+        if (instance is null) { return 23; } // Diagnostic launchers explain that the existing instance must exit first.
+        SoftwareDataCleanup cleanup = SoftwareDataCleanup.CreateDefault();
+        SoftwareDataPreview? approved = null;
+        // A maintenance handoff needs exclusive access after exit. Only ordinary
+        // confirmed exits invite a concurrent interactive launch to wait.
+        void MarkOrdinaryExit() { if (approved is null) { instance.MarkExiting(); } }
+        int result = RunWithDiagnostics(args, MarkOrdinaryExit, cleanup, plan => approved = plan, out string session);
+        if (approved is not null)
+        {
+            if (result == 0) { SoftwareDataHandoff.Launch(approved, session); }
+            else
+            {
+                using SoftwareDataResultForm report = new(cleanup, approved.Scope, approved.OldInstallation, false);
+                Application.Run(report);
+            }
+        }
+        return result;
+    }
+
+    private static int RunWithDiagnostics(string[] args, Action markOrdinaryExit, SoftwareDataCleanup cleanup, Action<SoftwareDataPreview> onCleanup, out string session)
+    {
         using RuntimeIncidentSession incident = RuntimeIncidentSession.StartAsync().AsTask().GetAwaiter().GetResult();
+        session = incident.SessionId;
         using DiagnosticCaptureService capture = new(Path.Combine(AppContext.BaseDirectory, VRPhoneScreenOverlay.Contracts.AppIdentity.MaintenanceExecutableName));
         capture.ObserveIncident(incident);
         try
         {
             _ = capture.StartAutomaticAsync(CancellationToken.None).GetAwaiter().GetResult();
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-            int result = RunApplication(args, incident, capture);
+            Task ArmExit()
+            {
+                markOrdinaryExit();
+                return incident.ArmShutdownAsync();
+            }
+            int result = RunApplication(args, incident, capture, cleanup, onCleanup, ArmExit);
             if (result == 0) { incident.CompleteAsync().AsTask().GetAwaiter().GetResult(); }
             return result;
         }
@@ -45,46 +96,50 @@ internal static class Program
         }
     }
 
-    private static int RunApplication(string[] args, RuntimeIncidentSession incident, DiagnosticCaptureService capture)
+    private static int RunApplication(string[] args, RuntimeIncidentSession incident, DiagnosticCaptureService capture,
+        SoftwareDataCleanup cleanup, Action<SoftwareDataPreview> onCleanup, Func<Task> armExit)
     {
         int cleanupFailureCount = 0;
         string? updateHealthFile = ReadArgument(args, "--update-health-file");
         string? updateHealthToken = ReadArgument(args, "--update-health-token");
 
         AppRuntime runtime = new();
-        NullSharingSession sharing = new();
         IAndroidConnectionLogSink connectionLog = AndroidConnectionFactory.CreateDefaultLog();
-        IAndroidConnectionService phone = AndroidConnectionFactory.CreateDefault(connectionLog);
         using PhoneClipboardStore phoneClipboard = new();
-        IAndroidVideoSessionFactory videoSessions =
-            AndroidConnectionFactory.CreateDefaultVideoSessions(phone, connectionLog);
-        IAndroidControlSessionFactory controlSessions =
-            AndroidConnectionFactory.CreateDefaultControlSessions(phone, connectionLog, phoneClipboard);
-        IAndroidAudioSessionFactory audioSessions =
-            AndroidConnectionFactory.CreateDefaultAudioSessions(phone, connectionLog);
-        IAndroidMediaPlaybackControl androidMediaPlayback =
-            AndroidConnectionFactory.CreateDefaultMediaPlaybackControl(phone, connectionLog);
+        PhonePlatformServices CreateAndroid()
+        {
+            var connection = AndroidConnectionFactory.CreateDefault(connectionLog);
+            var sessions = AndroidConnectionFactory.CreateDefaultSessionFactories(connection, connectionLog, phoneClipboard);
+            var images = new AndroidImageTransfer(connection);
+            return new(connection, sessions.Video, sessions.Control, sessions.Audio,
+                AndroidConnectionFactory.CreateDefaultKeyguardStateService(connection),
+                AndroidConnectionFactory.CreateDefaultMediaPlaybackControl(connection, connectionLog), images, images.SendPhotoAsync);
+        }
+        PhonePlatformConnection phone = new(CreateAndroid, phoneClipboard);
+        IAndroidVideoSessionFactory videoSessions = phone;
+        IAndroidControlSessionFactory controlSessions = phone;
+        IAndroidAudioSessionFactory audioSessions = phone;
+        IAndroidMediaPlaybackControl androidMediaPlayback = phone;
         VideoDecoderPreference decoderPreference = args.Contains("--software-decoder", StringComparer.Ordinal)
             ? VideoDecoderPreference.Software : VideoDecoderPreference.Automatic;
         using JsonVideoTrialStore videoTrials = JsonVideoTrialStore.CreateDefault();
         VideoTrialContext VideoContext() => VideoTrialContextFactory.Create(phone.Snapshot.SelectedDevice, decoderPreference);
-        IPhoneVideoDecodeProbeService videoProbe =
-            new PhoneVideoDecodeProbeService(videoSessions, connectionLog,
-                decoderPreference);
         PhoneControlService phoneControl = new(controlSessions, connectionLog);
-        PhoneAudioService phoneAudio = new(audioSessions, connectionLog);
         JsonAppSettingsService settings = JsonAppSettingsService.CreateDefault();
+        using PhonePlaybackDevices playbackDevices = new();
+        using PhoneAudioRouting audioRouting = new(settings, playbackDevices);
+        PhoneAudioService phoneAudio = new(audioSessions, connectionLog, routing: audioRouting);
         VideoUploadPreferences uploadPreferences = new(settings, Environment.GetEnvironmentVariable("VRPSO_VIDEO_UPLOAD"));
-        OpenVrVideoSettingsChannel videoSettings = new();
+        OpenVrVideoSettingsChannel videoSettings = new() { IsAvailable = () => !phone.Preferences.Enabled };
         OpenVrTranslationChannel translationChannel = new() { PhoneConnected = () => phone.Snapshot.IsReady };
-        OpenVrClipboardChannel clipboardChannel = new() { PhoneConnected = () => phone.Snapshot.IsReady };
+        OpenVrClipboardChannel clipboardChannel = new() { PhoneConnected = () => phone.Snapshot.IsReady && (!phone.Preferences.Enabled || phoneClipboard.Connected) };
         using VrMenuOverlayOwner menuOwner = new();
         PhoneOverlayService phoneOverlay = new(
             videoSessions,
             phoneControl,
-            AndroidConnectionFactory.CreateDefaultKeyguardStateService(phone),
+            phone,
             connectionLog,
-            new PhoneVideoPipelineFactory(videoSettings, decoderPreference, translationChannel, clipboardChannel, menuOwner.AcquireVideo, () => uploadPreferences.Selection), incident, videoTrials, VideoContext, menuOwner);
+            new PhoneVideoPipelineFactory(videoSettings, decoderPreference, translationChannel, clipboardChannel, menuOwner.AcquireVideo, () => uploadPreferences.Selection, settings), incident, videoTrials, VideoContext, menuOwner);
         OpenVrPlayspaceDragService? playspaceDrag = null;
         PhoneMediaSessionCoordinator mediaSession = new(
             phoneOverlay,
@@ -93,7 +148,7 @@ internal static class Program
             androidMediaPlayback,
             phone,
             () => playspaceDrag?.IsRuntimeReady == true && menuOwner.IsReady, automaticVideoAllowed: options =>
-                videoTrials.AutomaticAllowed(VideoContext(), new(options.RequestedResolutionPercent ?? options.ResolutionPercent,
+                phone.Preferences.Enabled || videoTrials.AutomaticAllowed(VideoContext(), new(options.RequestedResolutionPercent ?? options.ResolutionPercent,
                     options.VideoBitrateBitsPerSecond / 1_000_000, options.MaximumFramesPerSecond)));
         using PhonePlaceholderStateSource placeholderState = new(phone, mediaSession);
         using VrMenuService vrMenu = new(menuOwner,
@@ -203,6 +258,8 @@ internal static class Program
             playspaceDrag = new OpenVrPlayspaceDragService(
                 MapControllerHand(initialSettings.ControllerHand),
                 1f);
+            OpenVrPlayspaceDragService.SetControllerKeys(initialSettings.ControllerKeys);
+            settings.Changed += (_, args) => OpenVrPlayspaceDragService.SetControllerKeys(args.Snapshot.Value.ControllerKeys);
             playspaceDrag.DiagnosticRecorded += playspaceDiagnosticHandler;
             runtime.StartAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
             phone.StartAsync(CancellationToken.None).AsTask().GetAwaiter().GetResult();
@@ -211,9 +268,7 @@ internal static class Program
             using VrVideoSettingsController vrVideoSettings = new(videoSettings, settingsApplication, settings, phone);
             using MainForm mainForm = new(
                 runtime,
-                sharing,
                 phone,
-                videoProbe,
                 phoneOverlay,
                 phoneAudio,
                 phoneControl,
@@ -223,6 +278,11 @@ internal static class Program
                 updateService,
                 diagnosticsService,
                 connectionLog.CurrentLogPath,
+                vrMenu,
+                settingsApplication,
+                bindingSynchronization,
+                startupService,
+                capture,
                 () => picoMicrophone.State switch
                 {
                     PicoMicrophoneState.Disabled => "已关闭",
@@ -230,9 +290,16 @@ internal static class Program
                     PicoMicrophoneState.Starting => "连接中",
                     PicoMicrophoneState.Draining => "运行中",
                     _ => "重连中",
-                }, settingsApplication, bindingSynchronization, startupBinding,
-                ReadArgument(args, "--update-adb-blocked"), startupService, capture, vrMenu, incident.ArmShutdownAsync);
+                }, startupBinding,
+                ReadArgument(args, "--update-adb-blocked"), armExit);
+            mainForm.ConfigureDesktopPhone((window, key, options) => new DesktopPhoneSession(phone, videoSessions,
+                controlSessions, connectionLog, key, options,
+                () => GpuVideoFramePresenterFactory.CreateDesktop(window, uploadPreferences.Selection), decoderPreference,
+                phone.Snapshot.SelectedDevice?.IsHarmony == false ? new PhoneAudioService(audioSessions, connectionLog, routing: audioRouting) : null,
+                mediaSession.ResumeForDesktopAsync));
+            mainForm.ConfigureSoftwareData(cleanup, onCleanup);
             mainForm.ConfigureVideoUpload(uploadPreferences);
+            mainForm.ConfigureAudioRouting(audioRouting);
             heartbeat.Start();
             bindingSynchronization.Start();
             mainForm.Shown += (_, _) => startupService.Start();
@@ -263,24 +330,23 @@ internal static class Program
                 TranslationHistoryStore translationHistory = new(translationDirectory);
                 TranslationWorkflow translationWorkflow = new(new OneShotTranslationFrameSource(new ProcessTranslationFrameSource(Environment.ProcessPath!, () => translationConfiguration.Preferences.CaptureRangePercent),
                     Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VRPhoneScreenOverlay", "translation")),
-                    new SelectedTranslationClient(() => translationConfiguration.Preferences.ApiSource,
+                    new SelectedTranslationClient(
                         translationService.CreateBuiltInClient(serviceConfiguration),
-                        translationService.CreateClient(() => translationConfiguration.Key, translationConfiguration.ReportKeyHealth)), translationHistory);
+                        translationService.CreateClient(() => translationConfiguration.Key, translationConfiguration.ReportKeyHealth)).Select, translationHistory);
                 TranslationShutterSound shutter = new();
                 panels.Register("translation-sound", shutter.DisposeAsync);
                 TranslationPanelController translationController = new(translationChannel, translationWorkflow,
                     translationHistory, translationConfiguration, shutter.Play, incident, shutter.PlayCountdown);
                 panels.Register("translation-panel", translationController.DisposeAsync);
                 PhoneScreenshotController screenshotController = new(translationChannel.Screenshot, phone,
-                    new ProcessTranslationFrameSource(Environment.ProcessPath!, () => translationConfiguration.Preferences.CaptureRangePercent), new AndroidImageTransfer(phone),
+                    new ProcessTranslationFrameSource(Environment.ProcessPath!, () => translationConfiguration.Preferences.CaptureRangePercent), phone,
                     () => { if (translationConfiguration.Preferences.ShutterSound) { shutter.Play(); } },
                     () => { if (translationConfiguration.Preferences.ShutterSound) { shutter.PlayCountdown(); } });
                 panels.Register("phone-screenshot", screenshotController.DisposeAsync);
-                AndroidImageTransfer photoTransfer = new(phone);
                 VrcPhotoSyncService photoSync = new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "VRChat"),
                     (path, token) => phone.Snapshot.IsReady && phone.Snapshot.SelectedDevice is { } device
-                        ? photoTransfer.SendPhotoAsync(device.DeviceKey, path, token)
-                        : Task.FromException(new InvalidOperationException("PHOTO_PHONE_UNAVAILABLE")));
+                        ? phone.SendPhotoAsync(device.DeviceKey, path, token)
+                        : Task.FromException(new InvalidOperationException("PHOTO_PHONE_UNAVAILABLE")), () => phone.PhotoTargetSince);
                 panels.Register("photo-sync", photoSync.DisposeAsync);
                 PhotoSyncPreferences photoPreferences = new(settings, photoSync);
                 photoPreferences.RestoreAsync(CancellationToken.None).GetAwaiter().GetResult();
@@ -332,8 +398,6 @@ internal static class Program
                 new("steamvr-startup", startupService.DisposeAsync),
                 new("binding-synchronization", bindingSynchronization.DisposeAsync),
                 new("settings", settings.DisposeAsync),
-                new("sharing-stop", () => sharing.StopAsync(CancellationToken.None)),
-                new("sharing-dispose", sharing.DisposeAsync),
                 new("vr-menu-worker", vrMenu.StopAsync),
                 new("media-session", mediaSession.DisposeAsync),
                 new("phone-audio", phoneAudio.DisposeAsync),
@@ -348,6 +412,7 @@ internal static class Program
                 }),
                 new("phone-overlay", phoneOverlay.DisposeAsync),
                 new("vr-menu", vrMenu.DisposeAsync),
+                new("steamvr-runtime", () => { OpenVrMenuRuntime.ResetAfterConsumersStopped(); return ValueTask.CompletedTask; }),
                 new("phone-control", phoneControl.DisposeAsync),
                 new("phone-connection", phone.DisposeAsync),
                 new("runtime-stop", () => runtime.StopAsync(CancellationToken.None)),

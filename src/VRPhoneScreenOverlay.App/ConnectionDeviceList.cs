@@ -4,6 +4,10 @@ namespace VRPhoneScreenOverlay.App;
 
 internal sealed record ConnectionDeviceListEntry(ManagedAndroidDevice Device)
 {
+    internal string Detail => AndroidDisplayNames.Transport(Device.Transport) + " · " +
+        (Device.IsSelected ? "当前连接" : Device.IsAvailable ? AndroidDisplayNames.DeviceStatus(Device.Status) : "未连接") +
+        (Device.AutoConnect ? " · 自动连接" : "");
+
     public override string ToString() => Device.DisplayName;
 }
 
@@ -37,38 +41,31 @@ public sealed class ConnectionDeviceList : ListBox
         UpdateRowHeight();
     }
 
-    private void UpdateRowHeight() => ItemHeight = Math.Max(Font.Height * 2 + 2, ClientSize.Height / 4);
+    private void UpdateRowHeight() => ItemHeight = Math.Max(Font.Height * 2 + 8, ClientSize.Height / 3);
 
     protected override void OnDrawItem(DrawItemEventArgs e)
     {
         if (e.Index < 0 || e.Index >= Items.Count) { return; }
-        using SolidBrush background = new((e.State & DrawItemState.Selected) != 0 ? UiPalette.AccentDark : BackColor);
+        if (Items[e.Index] is not ConnectionDeviceListEntry entry) { e.DrawBackground(); return; }
+        bool current = entry.Device.IsSelected;
+        using SolidBrush background = new(BackColor);
         e.Graphics.FillRectangle(background, e.Bounds);
-        string name = Items[e.Index]?.ToString() ?? "";
-        string detail = "";
-        if (Items[e.Index] is ConnectionDeviceListEntry entry)
-        {
-            ManagedAndroidDevice device = entry.Device;
-            if (device.IsSelected)
-            {
-                using var frame = SurfacePanel.CreateRoundedRectangle(new Rectangle(e.Bounds.X + 1, e.Bounds.Y + 1, e.Bounds.Width - 3, e.Bounds.Height - 2), 6);
-                using SolidBrush connected = new(Color.FromArgb(40, UiPalette.Success));
-                using Pen outline = new(UiPalette.Success, 1.5f);
-                e.Graphics.FillPath(connected, frame);
-                e.Graphics.DrawPath(outline, frame);
-            }
-            detail = AndroidDisplayNames.Transport(device.Transport) + " · " +
-                (device.IsSelected ? "当前连接" : device.IsAvailable ? AndroidDisplayNames.DeviceStatus(device.Status) : "未连接") +
-                (device.AutoConnect ? " · 自动连接" : "");
-        }
-        int padding = Math.Max(4, Font.Height / 3);
-        Rectangle first = new(e.Bounds.X + padding, e.Bounds.Y + 1, e.Bounds.Width - padding * 2, Font.Height);
+        int pad = Math.Max(4, Font.Height / 3);
+        Rectangle tile = Rectangle.Inflate(e.Bounds, -1, -2);
+        if (tile.Width <= 1 || tile.Height <= 1) { return; }
+        SurfacePanel.DrawSurface(e.Graphics, tile, pad + 2,
+            current ? UiPalette.SuccessSurface : UiPalette.SurfaceRaised,
+            (e.State & DrawItemState.Selected) != 0 ? UiPalette.Focus : current ? UiPalette.SwitchOn : UiPalette.BorderSoft);
+        int size = Font.Height + pad;
+        UiIcons.Draw(e.Graphics, UiIcons.Phone, new Rectangle(tile.Left + pad, tile.Top + (tile.Height - size) / 2, size, size),
+            current ? UiPalette.Success : UiPalette.Info);
+        int x = tile.Left + 2 * pad + size;
+        Rectangle first = new(x, tile.Top + (tile.Height - Font.Height * 2) / 2, Math.Max(1, tile.Right - x - pad), Font.Height);
         const TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
-        TextRenderer.DrawText(e.Graphics, name, Font, first, UiPalette.TextPrimary, flags);
-        using Font secondary = new(Font.FontFamily, Font.Size * .82f, FontStyle.Regular, Font.Unit);
-        TextRenderer.DrawText(e.Graphics, detail, secondary,
-            new Rectangle(first.X, first.Bottom, first.Width, e.Bounds.Bottom - first.Bottom), UiPalette.TextSecondary,
-            flags);
+        TextRenderer.DrawText(e.Graphics, entry.ToString(), Font, first, UiPalette.TextPrimary, flags);
+        using Font secondary = new(Font.FontFamily, Font.Size * .9f, FontStyle.Regular, Font.Unit);
+        TextRenderer.DrawText(e.Graphics, entry.Detail, secondary,
+            new Rectangle(first.X, first.Bottom, first.Width, Font.Height), current ? UiPalette.Success : UiPalette.TextSecondary, flags);
         if ((e.State & DrawItemState.Focus) != 0) { e.DrawFocusRectangle(); }
     }
 }

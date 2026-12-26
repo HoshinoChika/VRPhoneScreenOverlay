@@ -47,55 +47,19 @@ internal static class OpenVrTransformMath
         return result;
     }
 
-    public static HmdMatrix34_t Smooth(
+    // Grab-only time constant in seconds. Use elapsed time so tracking and
+    // render cadence do not change the response.
+    public static float GrabBlend(float elapsedSeconds) => 1f - MathF.Exp(-elapsedSeconds / 0.045f);
+
+    public static HmdMatrix34_t SmoothPosition(
         HmdMatrix34_t current,
         HmdMatrix34_t target,
         float elapsedSeconds)
     {
-        float positionAlpha = 1f - MathF.Exp(-elapsedSeconds / 0.025f);
+        float positionAlpha = GrabBlend(elapsedSeconds);
         current.m3 += (target.m3 - current.m3) * positionAlpha;
         current.m7 += (target.m7 - current.m7) * positionAlpha;
         current.m11 += (target.m11 - current.m11) * positionAlpha;
-
-        float rotationAlpha = 1f - MathF.Exp(-elapsedSeconds / 0.04f);
-        float x0 = Lerp(current.m0, target.m0, rotationAlpha);
-        float x1 = Lerp(current.m4, target.m4, rotationAlpha);
-        float x2 = Lerp(current.m8, target.m8, rotationAlpha);
-        Normalize(ref x0, ref x1, ref x2);
-        float y0 = Lerp(current.m1, target.m1, rotationAlpha);
-        float y1 = Lerp(current.m5, target.m5, rotationAlpha);
-        float y2 = Lerp(current.m9, target.m9, rotationAlpha);
-        float dot = x0 * y0 + x1 * y1 + x2 * y2;
-        y0 -= dot * x0;
-        y1 -= dot * x1;
-        y2 -= dot * x2;
-        Normalize(ref y0, ref y1, ref y2);
-
-        current.m0 = x0;
-        current.m4 = x1;
-        current.m8 = x2;
-        current.m1 = y0;
-        current.m5 = y1;
-        current.m9 = y2;
-        current.m2 = x1 * y2 - x2 * y1;
-        current.m6 = x2 * y0 - x0 * y2;
-        current.m10 = x0 * y1 - x1 * y0;
         return current;
-    }
-
-    private static float Lerp(float from, float to, float amount) =>
-        from + ((to - from) * amount);
-
-    private static void Normalize(ref float x, ref float y, ref float z)
-    {
-        float length = MathF.Sqrt((x * x) + (y * y) + (z * z));
-        if (length < 0.000001f)
-        {
-            return;
-        }
-
-        x /= length;
-        y /= length;
-        z /= length;
     }
 }

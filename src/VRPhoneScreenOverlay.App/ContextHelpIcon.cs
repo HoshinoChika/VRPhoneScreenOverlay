@@ -5,7 +5,7 @@ using VRPhoneScreenOverlay.App.Views;
 namespace VRPhoneScreenOverlay.App;
 
 /// <summary>Focusable vector help icon. The explanation is rendered inside the same window.</summary>
-public sealed class ContextHelpIcon : Control
+public class ContextHelpIcon : Control
 {
     private readonly System.Windows.Forms.Timer _hoverTimer = new() { Interval = 300 };
     private string _helpText = string.Empty;
@@ -113,6 +113,7 @@ public sealed class ContextHelpIcon : Control
             _ancestors.Add(parent);
             parent.VisibleChanged += OnAncestorChanged;
             parent.ParentChanged += OnAncestorChanged;
+            parent.LocationChanged += OnAncestorChanged;
             if (parent is MainShellView shell) { _host = shell; break; }
             parent = parent.Parent;
         }
@@ -125,6 +126,7 @@ public sealed class ContextHelpIcon : Control
         {
             ancestor.VisibleChanged -= OnAncestorChanged;
             ancestor.ParentChanged -= OnAncestorChanged;
+            ancestor.LocationChanged -= OnAncestorChanged;
         }
         _ancestors.Clear();
         _host?.HideContextHelp(this);
@@ -135,15 +137,9 @@ public sealed class ContextHelpIcon : Control
     {
         base.OnPaint(e);
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        float size = Math.Min(Width, Height);
-        float left = (Width - size) / 2f;
-        float top = (Height - size) / 2f;
-        Color color = _hovered || Focused ? UiPalette.TextPrimary : UiPalette.TextSecondary;
-        using Pen pen = new(color, Math.Max(1.25f, size / 14f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-        using SolidBrush brush = new(color);
-        e.Graphics.DrawEllipse(pen, left + size * .15f, top + size * .15f, size * .7f, size * .7f);
-        e.Graphics.DrawLine(pen, left + size * .5f, top + size * .32f, left + size * .5f, top + size * .52f);
-        e.Graphics.FillEllipse(brush, left + size * .455f, top + size * .63f, size * .09f, size * .09f);
+        int size = Math.Min(Width, Height) * 3 / 4;
+        UiIcons.Draw(e.Graphics, UiIcons.Info, new Rectangle((Width - size) / 2, (Height - size) / 2, size, size),
+            _hovered || Focused ? UiPalette.Focus : UiPalette.Info);
     }
 
     protected override void Dispose(bool disposing)

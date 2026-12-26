@@ -2,6 +2,8 @@ using System.Text.Json;
 using VRPhoneScreenOverlay.Android;
 using VRPhoneScreenOverlay.Contracts;
 using VRPhoneScreenOverlay.Diagnostics;
+using VRPhoneScreenOverlay.Session;
+using VRPhoneScreenOverlay.Settings;
 
 namespace VRPhoneScreenOverlay.App;
 
@@ -100,6 +102,23 @@ internal static class UserFacingErrorMessages
         _ => AndroidDisplayNames.FailureMessage(reasonCode) ??
             (string.IsNullOrWhiteSpace(fallbackMessage) ? "操作未完成，请重试。" : fallbackMessage),
     };
+
+    internal static string FromMainFormOperation(Exception exception)
+    {
+        string? reasonCode = exception switch
+        {
+            AndroidConnectionException error => error.ReasonCode,
+            PhoneVideoProbeException error => error.ReasonCode,
+            PhoneOverlayServiceException error => error.ReasonCode,
+            PhoneControlServiceException error => error.ReasonCode,
+            SettingsApplyException error => error.ReasonCode,
+            VideoTrialException error => error.ReasonCode,
+            _ => null,
+        };
+        if (reasonCode is not null) { return FromReason(reasonCode, exception.Message); }
+        return exception is IOException or UnauthorizedAccessException or InvalidOperationException
+            ? FromException(exception) : "操作未完成，请稍后重试";
+    }
 
     internal static string FromException(Exception exception) => exception switch
     {

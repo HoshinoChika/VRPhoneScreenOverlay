@@ -24,8 +24,9 @@ public sealed class SettingsApplicationService(
         try { await action(cancellationToken).ConfigureAwait(false); return true; }
         finally { Volatile.Write(ref _applying, 0); }
     }
-    public VideoTrialSnapshot VideoTrials => videoTrials?.Snapshot ?? VideoTrialSnapshot.Unavailable;
-    public bool AutomaticVideoAllowed => videoTrials?.AutomaticAllowed(Context(), VideoParameters.From(settings.Snapshot.Value)) ?? true;
+    private bool HarmonySelected => phone is PhonePlatformConnection { Preferences.Enabled: true };
+    public VideoTrialSnapshot VideoTrials => HarmonySelected ? VideoTrialSnapshot.Unavailable : videoTrials?.Snapshot ?? VideoTrialSnapshot.Unavailable;
+    public bool AutomaticVideoAllowed => HarmonySelected || (videoTrials?.AutomaticAllowed(Context(), VideoParameters.From(settings.Snapshot.Value)) ?? true);
     public bool VideoRecoveryChoiceRequired => VideoTrials.RecoveryRequired ||
         !VideoTrials.AutomaticSuppressed && VideoTrials.StorageStatus == "ready" && !AutomaticVideoAllowed;
     public VideoRecoveryCandidate? VideoRecovery => videoTrials?.FindRecovery(Context());
@@ -55,7 +56,7 @@ public sealed class SettingsApplicationService(
 
     public async Task ResolveVideoRecoveryAsync(bool restoreVerified, CancellationToken token)
     {
-        if (videoTrials is null) { return; }
+        if (videoTrials is null || HarmonySelected) { return; }
         if (Interlocked.CompareExchange(ref _applying, 1, 0) != 0)
         { throw new SettingsApplyException(SettingsReasonCodes.BatchApplyBusy, "设置正在应用，请稍后再试"); }
         try
@@ -91,7 +92,9 @@ public sealed class SettingsApplicationService(
         bool parametersChanged = candidate.VideoResolutionPercent != previous.VideoResolutionPercent ||
             candidate.VideoBitrateMbps != previous.VideoBitrateMbps ||
             candidate.VideoMaximumFramesPerSecond != previous.VideoMaximumFramesPerSecond;
-        bool videoChanged = parametersChanged || candidate.VideoUploadMode != previous.VideoUploadMode;
+        bool restartWithSameBackend = parametersChanged || candidate.VideoUploadMode != previous.VideoUploadMode ||
+            candidate.ClassicPhoneShell != previous.ClassicPhoneShell;
+        bool videoChanged = candidate.UseDx12 != previous.UseDx12 || restartWithSameBackend;
         bool overlayActive = overlay.Snapshot.State is PhoneOverlayState.Starting or PhoneOverlayState.Running;
         string? deviceKey = phone.Snapshot.SelectedDevice?.DeviceKey;
         string? changeId = null;
@@ -112,6 +115,13 @@ public sealed class SettingsApplicationService(
             {
                 restartAttempted = true;
                 await media.RestartScreenAsync(deviceKey, PhoneVideoOptionsFactory.Create(candidate, phone.Snapshot.SelectedDevice, overlay.Snapshot), null, cancellationToken).ConfigureAwait(false);
+            }
+            if (restartAttempted && candidate.UseDx12 && !previous.UseDx12 && !settings.Snapshot.Value.UseDx12)
+            {
+                // The original DX11 output is already presenting. Only restart again if
+                // restoring other video fields would change the active stream.
+                restartAttempted = restartWithSameBackend;
+                throw new SettingsApplyException("OPENVR_DX12_UNAVAILABLE", "DX12 不可用，已恢复 DX11");
             }
             if (changeId is not null) { await videoTrials!.ClearChangeAsync(changeId, cancellationToken).ConfigureAwait(false); }
             return new(videoChanged, overlayActive && videoChanged);
@@ -139,7 +149,7 @@ public sealed class SettingsApplicationService(
                     new AggregateException(exception, rollbackException));
             }
             throw new SettingsApplyException(SettingsReasonCodes.BatchApplyRolledBack,
-                "设置应用失败，已恢复本次更改前的参数", exception);
+                exception is SettingsApplyException { ReasonCode: "OPENVR_DX12_UNAVAILABLE" } ? "DX12 不可用，已恢复之前的画面设置" : "设置应用失败，已恢复本次更改前的参数", exception);
         }
     }
 

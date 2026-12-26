@@ -81,7 +81,7 @@ internal sealed class OpenVrBindingHealthMonitor
     {
         lock (_gate)
         {
-            return _snapshot.State == OpenVrBindingHealthState.Loading &&
+            return _snapshot.State is OpenVrBindingHealthState.Loading or OpenVrBindingHealthState.Failed &&
                 now >= _nextProbeAt;
         }
     }

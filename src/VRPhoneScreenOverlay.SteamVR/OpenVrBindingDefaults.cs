@@ -38,8 +38,8 @@ public sealed class OpenVrBindingDefaults(string packagedManifest, string savedD
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "steamvr", "input"),
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VRPhoneScreenOverlay", "steamvr"));
 
-    internal static OpenVrBindingDefaults CreateBuiltIn(string savedDirectory, string runtimeDirectory, OpenVrControllerHand? preparedHand = null, bool enrichFromDriver = false) =>
-        new(Path.Combine(runtimeDirectory, "default-source", "action_manifest.json"), savedDirectory, runtimeDirectory, preparedHand)
+    internal static OpenVrBindingDefaults CreateBuiltIn(string savedDirectory, string runtimeDirectory, bool enrichFromDriver = false) =>
+        new(Path.Combine(runtimeDirectory, "default-source", "action_manifest.json"), savedDirectory, runtimeDirectory)
         { UseBuiltIn = true, EnrichFromDriver = enrichFromDriver };
 
     public ValueTask<IBindingDefaultsTransaction> BeginResetAsync(CancellationToken cancellationToken)
@@ -71,8 +71,7 @@ public sealed class OpenVrBindingDefaults(string packagedManifest, string savedD
                 string source = ContainedPath(packageRoot, entry.GetProperty("binding_url").GetString()!);
                 byte[] contents = await ReadBoundedAsync(source, cancellationToken).ConfigureAwait(false);
                 using JsonDocument binding = ParseFile(contents);
-                if (!IsOwned(binding.RootElement) || binding.RootElement.GetProperty("controller_type").GetString() != type ||
-                    !OpenVrBindingProfileStore.IsValidBinding(source, type))
+                if (!OpenVrBindingProfileStore.IsValidBinding(binding.RootElement, type))
                 { throw new InvalidDataException("Invalid packaged default binding."); }
                 defaults.Add(type, contents);
             }
@@ -115,7 +114,6 @@ public sealed class OpenVrBindingDefaults(string packagedManifest, string savedD
         {
             AddChange(ContainedPath(savedRoot, OpenVrInputManifest.ApplicationKey + "_" + type + ".json"), contents);
             AddChange(ContainedPath(cachedRoot, type + ".json"), contents);
-            // Native activation regenerates these files for the selected hand.
             AddChange(ContainedPath(bindingsRoot, type + ".json"), contents);
         }
         AddChange(ContainedPath(runtimeRoot, "action_manifest.json"), null);
@@ -133,16 +131,17 @@ public sealed class OpenVrBindingDefaults(string packagedManifest, string savedD
         {
             foreach ((string path, byte[]? contents) in changes)
             { await WriteAsync(path, contents, cancellationToken).ConfigureAwait(false); }
-            // Reuse the existing transformations, without shutting down OpenVR.
-            // Preserve the runtime's basis hand: the current dominant-hand flip
-            // remains active. Rebuilding for the UI hand here would flip twice.
-            OpenVrBindingPreparationSnapshot basis = OpenVrBindingRecovery.DiagnosticSnapshot;
-            OpenVrControllerHand hand = preparedHand ?? (basis.Prepared ? basis.ControllerHand : OpenVrControllerPreferences.Load());
-            OpenVrBindingProfileStore store = new(packagedManifest, savedRoot, runtimeRoot, hand);
+            OpenVrControllerHand? hand = null;
+            if (EnrichFromDriver)
+            {
+                OpenVrBindingPreparationSnapshot basis = OpenVrBindingRecovery.DiagnosticSnapshot;
+                hand = preparedHand ?? (basis.Prepared ? basis.ControllerHand : OpenVrControllerPreferences.Load());
+            }
+            OpenVrBindingProfileStore store = new(packagedManifest, savedRoot, runtimeRoot);
             transaction.SavedRevision = store.GetSavedBindingRevision();
             OpenVrPreparedInputManifest prepared = store.Prepare();
             if (store.GetSavedBindingRevision() != transaction.SavedRevision) { throw new InvalidDataException("Saved binding changed during preparation."); }
-            if (EnrichFromDriver) { await OpenVrBindingStartup.EnrichLivePreparedAsync(hand, cancellationToken).ConfigureAwait(false); }
+            if (hand is { } driverHand) { await OpenVrBindingStartup.EnrichLivePreparedAsync(driverHand, cancellationToken).ConfigureAwait(false); }
             transaction.RuntimeBindings = prepared.Bindings.ToDictionary(binding => binding.ControllerType, binding => binding.RuntimePath, StringComparer.Ordinal);
             return transaction;
         }

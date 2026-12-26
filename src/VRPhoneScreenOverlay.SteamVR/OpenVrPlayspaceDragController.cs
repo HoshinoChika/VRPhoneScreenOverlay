@@ -22,7 +22,7 @@ internal readonly record struct OpenVrPlayspaceDragUpdate(
 internal sealed class OpenVrPlayspaceDragController
 {
     private readonly IOpenVrPlayspaceRuntime _runtime;
-    private readonly ETrackedControllerRole _role;
+    private ETrackedControllerRole _role;
 
     public OpenVrPlayspaceDragController(CVRSystem system, CVRChaperoneSetup chaperoneSetup, OpenVrControllerHand hand)
         : this(new OpenVrPlayspaceRuntime(system, chaperoneSetup), hand)
@@ -48,6 +48,15 @@ internal sealed class OpenVrPlayspaceDragController
     private float _lastX;
     private float _lastY;
     private float _lastZ;
+
+    public void SetDragHand(OpenVrControllerHand hand)
+    {
+        ETrackedControllerRole role = OpenVrControllerHandRouting.TrackedRole(hand);
+        if (_role == role) { return; }
+        _role = role;
+        _dragTracking = false;
+        _motion.Stop();
+    }
 
     public bool BasisReady => _basisReady;
 

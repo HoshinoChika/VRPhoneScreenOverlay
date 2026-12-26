@@ -7,11 +7,11 @@ namespace VRPhoneScreenOverlay.Android;
 internal sealed class ScrcpyVideoProtocolReader(Stream stream)
 {
     private const int _deviceNameFieldLength = 64;
-    private const int _packetHeaderLength = 12;
     private const int _maximumPacketLength = 16 * 1024 * 1024;
     private const ulong _configurationFlag = 1UL << 62;
     private const ulong _keyFrameFlag = 1UL << 61;
     private const ulong _presentationTimeMask = _keyFrameFlag - 1;
+    private readonly byte[] _header = new byte[12];
     private readonly Stream _stream = stream ?? throw new ArgumentNullException(nameof(stream));
 
     public async ValueTask<ScrcpyVideoHandshake> ReadHandshakeAsync(
@@ -49,12 +49,11 @@ internal sealed class ScrcpyVideoProtocolReader(Stream stream)
     public async ValueTask<AndroidVideoStreamItem> ReadNextAsync(
         CancellationToken cancellationToken)
     {
-        byte[] header = new byte[_packetHeaderLength];
-        await _stream.ReadExactlyAsync(header, cancellationToken).ConfigureAwait(false);
-        if ((header[0] & 0x80) != 0)
+        await _stream.ReadExactlyAsync(_header, cancellationToken).ConfigureAwait(false);
+        if ((_header[0] & 0x80) != 0)
         {
-            int width = checked((int)BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(4, 4)));
-            int height = checked((int)BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(8, 4)));
+            int width = checked((int)BinaryPrimitives.ReadUInt32BigEndian(_header.AsSpan(4, 4)));
+            int height = checked((int)BinaryPrimitives.ReadUInt32BigEndian(_header.AsSpan(8, 4)));
             if (width is < 1 or > 16_384 || height is < 1 or > 16_384)
             {
                 throw new AndroidConnectionException(
@@ -66,15 +65,15 @@ internal sealed class ScrcpyVideoProtocolReader(Stream stream)
                 AndroidVideoStreamItemKind.Session,
                 width,
                 height,
-                (header[3] & 1) != 0,
+                (_header[3] & 1) != 0,
                 null,
                 false,
                 ReadOnlyMemory<byte>.Empty,
                 null);
         }
 
-        ulong presentationTimeAndFlags = BinaryPrimitives.ReadUInt64BigEndian(header.AsSpan(0, 8));
-        uint packetLengthRaw = BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(8, 4));
+        ulong presentationTimeAndFlags = BinaryPrimitives.ReadUInt64BigEndian(_header.AsSpan(0, 8));
+        uint packetLengthRaw = BinaryPrimitives.ReadUInt32BigEndian(_header.AsSpan(8, 4));
         if (packetLengthRaw is 0 or > _maximumPacketLength)
         {
             throw new AndroidConnectionException(

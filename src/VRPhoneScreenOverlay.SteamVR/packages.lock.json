@@ -12,6 +12,16 @@
           "Vortice.DXGI": "3.8.3"
         }
       },
+      "Vortice.Direct3D12": {
+        "type": "Direct",
+        "requested": "[3.8.3, )",
+        "resolved": "3.8.3",
+        "contentHash": "y3CCGGjIO26jNwNe+DXHnt8MePCDUPLRJz/+LSei2fN+0Tg7yEJE/jz2hxu9hpgyZNQbOYdl3bAwq1NHtsm4RQ==",
+        "dependencies": {
+          "SharpGen.Runtime": "2.4.2-beta",
+          "Vortice.DXGI": "3.8.3"
+        }
+      },
       "NAudio.Asio": {
         "type": "Transitive",
         "resolved": "3.0.0",
@@ -119,7 +129,7 @@
         "dependencies": {
           "Concentus": "[2.2.2, )",
           "NAudio": "[3.0.0, )",
-          "VRPhoneScreenOverlay.Contracts": "[0.3.0, )",
+          "VRPhoneScreenOverlay.Contracts": "[0.3.1, )",
           "Vortice.MediaFoundation": "[3.8.3, )"
         }
       },

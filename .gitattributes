@@ -16,3 +16,5 @@ src/VRPhoneScreenOverlay.SteamVR/Resources/OpenVR/LICENSE-VALVE -text
 src/VRPhoneScreenOverlay.SteamVR/Resources/OpenVR/Vortice-LICENSE -text
 src/VRPhoneScreenOverlay.Android/Resources/Scrcpy/THIRD_PARTY_NOTICE.txt -text
 src/VRPhoneScreenOverlay.Android/Resources/AndroidPlatformTools/THIRD_PARTY_NOTICE.txt -text
+# Verbatim SDK notice includes upstream whitespace and divider lines; verified by SHA-256 at publish.
+src/VRPhoneScreenOverlay.Harmony/Resources/Hdc/NOTICE.txt -text -diff

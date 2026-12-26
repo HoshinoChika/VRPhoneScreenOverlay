@@ -1,57 +1,43 @@
 using System.Globalization;
+using static VRPhoneScreenOverlay.SteamVR.OpenVrPhoneMenuLayout;
 using VRPhoneScreenOverlay.Presentation;
 
 namespace VRPhoneScreenOverlay.SteamVR;
 
-internal readonly record struct OpenVrMenuVisual(bool Hidden, int Opacity, bool DragEnabled, float Multiplier, bool Keypad, int DigitCount,
+internal readonly record struct OpenVrMenuVisual(int Opacity = 100, bool DragEnabled = false, float Multiplier = 1, bool Keypad = false,
     bool KeypadExpanded = false, bool ScreenGuardEnabled = false, bool ScreenGuardFaulted = false, bool MotionExpanded = false, bool FlingEnabled = false,
-    OpenVrPlayspaceMotionOptions? MotionOptions = null, OpenVrMotionSaveState MotionSaveState = OpenVrMotionSaveState.None, bool VideoExpanded = false,
-    OpenVrVideoOptions? VideoOptions = null, OpenVrVideoApplyState VideoState = OpenVrVideoApplyState.Idle);
+    float FlingStrength = 1, float Gravity = 9.8f, float Friction = 0, bool ResetAllOffsets = false, bool MotionSaveFailed = false,
+    bool VideoExpanded = false, OpenVrVideoOptions? VideoOptions = null, OpenVrVideoApplyState VideoState = OpenVrVideoApplyState.Idle, bool EncoderAvailable = true)
+{
+    public static OpenVrMenuVisual From(OpenVrPhoneMenuState state, OpenVrSharedPlayspaceInput playspace, bool encoderAvailable)
+    {
+        if (state.VideoExpanded)
+        {
+            return new(VideoExpanded: true, EncoderAvailable: encoderAvailable, VideoOptions: state.VideoDraft,
+                VideoState: state.VideoSettings?.State ?? OpenVrVideoApplyState.Idle);
+        }
+        if (state.MotionExpanded)
+        {
+            var motion = state.MotionDraft;
+            return new(MotionExpanded: true, Multiplier: playspace.Multiplier, FlingStrength: motion.FlingStrength,
+                Gravity: motion.Gravity, Friction: motion.Friction, ResetAllOffsets: motion.ResetAllOffsets,
+                MotionSaveFailed: playspace.MotionSaveState == OpenVrMotionSaveState.Failed);
+        }
+        return new(Opacity: state.OpacityPercent, DragEnabled: playspace.PlayspaceEnabled, FlingEnabled: playspace.FlingEnabled,
+            Keypad: state.KeypadEnabled, KeypadExpanded: state.KeypadVisible, ScreenGuardEnabled: state.ScreenGuardEnabled,
+            ScreenGuardFaulted: state.ScreenGuardFaulted, EncoderAvailable: encoderAvailable);
+    }
+}
 
 internal static class OpenVrPhoneMenuPixels
 {
-    public static byte[] Dot()
-    {
-        byte[] pixels = new byte[64 * 64 * 4];
-        for (int y = 0; y < 64; y++)
-        {
-            for (int x = 0; x < 64; x++)
-            {
-                float distance = MathF.Sqrt((x - 31.5f) * (x - 31.5f) + (y - 31.5f) * (y - 31.5f));
-                int offset = (y * 64 + x) * 4;
-                float qx = MathF.Abs(x - 31.5f) - 20;
-                float qy = MathF.Abs(y - 31.5f) - 20;
-                float edge = MathF.Sqrt(Math.Max(qx, 0) * Math.Max(qx, 0) + Math.Max(qy, 0) * Math.Max(qy, 0)) +
-                    Math.Min(Math.Max(qx, qy), 0) - 12;
-                float rim = Math.Clamp(1 + edge, 0, 1);
-                pixels[offset] = (byte)(22 + 50 * rim);
-                pixels[offset + 1] = (byte)(26 + 55 * rim);
-                pixels[offset + 2] = (byte)(33 + 60 * rim);
-                pixels[offset + 3] = (byte)(Math.Clamp(0.5f - edge, 0, 1) * 255);
-                // Larger white gear on the shell-colored rounded square.
-                float angle = MathF.Atan2(y - 31.5f, x - 31.5f);
-                float outerRadius = 19 + 5 * Math.Clamp((MathF.Cos(angle * 8) - 0.2f) * 2, 0, 1);
-                float gear = Math.Clamp(outerRadius - distance, 0, 1) * Math.Clamp(distance - 9f, 0, 1);
-                pixels[offset] = (byte)(pixels[offset] * (1 - gear) + 245 * gear);
-                pixels[offset + 1] = (byte)(pixels[offset + 1] * (1 - gear) + 247 * gear);
-                pixels[offset + 2] = (byte)(pixels[offset + 2] * (1 - gear) + 250 * gear);
-            }
-        }
-        return pixels;
-    }
-
-    public static byte[] Panel(OpenVrMenuVisual value)
-    {
-        byte[] pixels = new byte[OpenVrPhoneMenuLayout.Width * OpenVrPhoneMenuLayout.Height * 4];
-        PaintPanel(pixels, value);
-        return pixels;
-    }
+    public static byte[] Dot() => OpenVrMenuIcons.Tool(OpenVrMenuIcon.Settings);
 
     public static void PaintPanel(byte[] pixels, OpenVrMenuVisual value)
     {
         PaintPanelContent(pixels, value);
         RoundedPanelGeometry.Apply(pixels, OpenVrPhoneMenuLayout.Width,
-            value.VideoExpanded || value.MotionExpanded ? OpenVrPhoneMenuLayout.MotionHeight : value.Keypad ? 564 : 500);
+            OpenVrPhoneMenuLayout.PanelHeight(value.VideoExpanded, value.EncoderAvailable, value.MotionExpanded, value.Keypad));
     }
 
     private static void PaintPanelContent(byte[] pixels, OpenVrMenuVisual value)
@@ -59,94 +45,139 @@ internal static class OpenVrPhoneMenuPixels
         Array.Clear(pixels);
         if (value.VideoExpanded) { PaintVideo(pixels, value); return; }
         if (value.MotionExpanded) { PaintMotion(pixels, value); return; }
-        OpenVrUiCanvas.Card(pixels, 0, 0, 360, value.Keypad ? 564 : 500, UiTheme.Surface, 14);
+        OpenVrUiCanvas.Card(pixels, 0, 0, 360, OpenVrPhoneMenuLayout.PanelHeight(false, value.EncoderAvailable, false, value.Keypad), UiTheme.Surface, 14);
         OpenVrUiCanvas.Card(pixels, 12, 16, 336, 60, UiTheme.SurfaceRaised);
-        OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.CloseCircle, 24, 30, 32);
+        OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Hide, 24, 30, 32);
         OpenVrPhoneMenuLabels.Draw(pixels, 0, 64, 30);
-        OpenVrUiCanvas.Card(pixels, 12, 82, 336, 56, UiTheme.SurfaceRaised);
-        OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Video, 24, 94, 32);
-        OpenVrPhoneMenuLabels.Draw(pixels, 23, 64, 94);
-        OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.ChevronRight, 310, 96, 28);
-        OpenVrPhoneMenuLabels.Draw(pixels, 1, 20, 147);
-        Text(pixels, value.Opacity.ToString(CultureInfo.InvariantCulture) + "%", 266, 147, 3);
-        OpenVrUiCanvas.Rounded(pixels, 24, 200, 312, 6, 3, UiTheme.Border);
-        int length = Math.Clamp(value.Opacity, 0, 100) * 312 / 100;
-        if (length > 0) { OpenVrUiCanvas.Rounded(pixels, 24, 200, length, 6, 3, UiTheme.Accent); }
-        OpenVrUiCanvas.Rounded(pixels, 16 + length, 195, 16, 16, 8, UiTheme.TextPrimary);
-        OpenVrPhoneMenuLabels.Draw(pixels, 9, 20, 248);
-        Toggle(pixels, 248, value.ScreenGuardEnabled);
-        if (value.ScreenGuardFaulted) { OpenVrUiCanvas.Rounded(pixels, 222, 260, 10, 10, 5, UiTheme.Danger); }
+        if (value.EncoderAvailable)
+        {
+            const int top = OpenVrPhoneMenuLayout.VideoEntryTop;
+            OpenVrUiCanvas.Card(pixels, 12, top, 336, 56, UiTheme.SurfaceRaised);
+            OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Video, 24, top + 12, 32);
+            OpenVrPhoneMenuLabels.Draw(pixels, 23, 64, top + 12);
+            OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.ChevronRight, 310, top + 14, 28);
+        }
+        int offset = OpenVrPhoneMenuLayout.RootControlsOffset(value.EncoderAvailable);
+        PaintOpacity(pixels, 1, value.Opacity, OpenVrPhoneMenuLayout.PhoneSliderY + offset);
+        OpenVrPhoneMenuLabels.Draw(pixels, 9, 20, 176 + offset);
+        Toggle(pixels, 176 + offset, value.ScreenGuardEnabled);
+        if (value.ScreenGuardFaulted) { OpenVrUiCanvas.Rounded(pixels, 222, 188 + offset, 10, 10, 5, UiTheme.Danger); }
         // The two movement switches form one group; parameters live on the settings page.
-        OpenVrUiCanvas.Card(pixels, 12, 298, 336, 192, UiTheme.SurfaceRaised);
-        OpenVrPhoneMenuLabels.Draw(pixels, 2, 20, 312);
-        Toggle(pixels, 312, value.DragEnabled, grouped: true);
-        OpenVrPhoneMenuLabels.Draw(pixels, 12, 20, 376);
-        Toggle(pixels, 376, value.FlingEnabled, grouped: true);
-        OpenVrUiCanvas.Card(pixels, 20, 440, 216, 42, UiTheme.Surface);
-        OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Settings, 28, 447, 28);
-        OpenVrPhoneMenuLabels.Draw(pixels, 10, 60, 445);
-        OpenVrUiCanvas.Card(pixels, 244, 440, 96, 42, UiTheme.AccentDark);
-        OpenVrPhoneMenuLabels.DrawCentered(pixels, 31, 292, 461);
+        OpenVrUiCanvas.Card(pixels, 12, 226 + offset, 336, 192, UiTheme.SurfaceRaised);
+        OpenVrPhoneMenuLabels.Draw(pixels, 2, 20, 240 + offset);
+        Toggle(pixels, 240 + offset, value.DragEnabled, grouped: true);
+        OpenVrPhoneMenuLabels.Draw(pixels, 12, 20, 304 + offset);
+        Toggle(pixels, 304 + offset, value.FlingEnabled, grouped: true);
+        OpenVrUiCanvas.Card(pixels, 20, 368 + offset, 216, 42, UiTheme.Surface);
+        OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Tune, 28, 375 + offset, 28);
+        OpenVrPhoneMenuLabels.Draw(pixels, 10, 60, 373 + offset);
+        OpenVrUiCanvas.Card(pixels, 244, 368 + offset, 96, 42, UiTheme.Surface);
+        OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Reset, 251, 377 + offset, 24);
+        OpenVrPhoneMenuLabels.DrawCentered(pixels, 31, 305, 389 + offset);
         if (value.Keypad)
         {
-            OpenVrUiCanvas.Card(pixels, 12, 506, 336, 48, value.KeypadExpanded ? UiTheme.NavigationSelected : UiTheme.SurfaceRaised);
-            OpenVrPhoneMenuLabels.Draw(pixels, 4, 20, 514);
-            OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.ChevronRight, 310, 516, 28);
+            OpenVrUiCanvas.Card(pixels, 12, 434 + offset, 336, 48, value.KeypadExpanded ? UiTheme.NavigationSelected : UiTheme.SurfaceRaised);
+            OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Keyboard, 24, 444 + offset, 28);
+            OpenVrPhoneMenuLabels.Draw(pixels, 4, 64, 442 + offset);
+            OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.ChevronRight, 310, 444 + offset, 28);
         }
+    }
+
+    private static void PaintOpacity(byte[] pixels, int label, int percent, int railY)
+    {
+        OpenVrPhoneMenuLabels.Draw(pixels, label, 20, railY - 56);
+        string labelText = percent.ToString(CultureInfo.InvariantCulture) + "%";
+        OpenVrUiCanvas.Text(pixels, labelText, 336 - NumberWidth(labelText), railY - 56, color: UiTheme.Focus);
+        OpenVrUiCanvas.Rounded(pixels, 24, railY - 3, 312, 6, 3, UiTheme.Border);
+        int length = Math.Clamp(percent, 0, 100) * 312 / 100;
+        if (length > 0) { OpenVrUiCanvas.Rounded(pixels, 24, railY - 3, length, 6, 3, UiTheme.Accent); }
+        OpenVrUiCanvas.Rounded(pixels, 14 + length, railY - 10, 20, 20, 10, UiTheme.TextPrimary);
     }
 
     private static void PaintVideo(byte[] pixels, OpenVrMenuVisual value)
     {
         OpenVrVideoOptions options = value.VideoOptions ?? new(100, 16, 60);
-        OpenVrUiCanvas.Card(pixels, 0, 0, 360, OpenVrPhoneMenuLayout.MotionHeight, UiTheme.Surface, 14);
+        OpenVrUiCanvas.Card(pixels, 0, 0, 360, PanelHeight(true, value.EncoderAvailable, false, false), UiTheme.Surface, 14);
         OpenVrUiCanvas.Card(pixels, 12, 12, 336, 56, UiTheme.SurfaceRaised);
         OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Back, 24, 26, 28);
         OpenVrPhoneMenuLabels.Draw(pixels, 11, 64, 24);
-        MotionNumber(pixels, 24, 108, options.Resolution, percentage: true);
-        MotionNumber(pixels, 25, 188, options.Bitrate);
-        MotionNumber(pixels, 26, 268, options.FrameRate);
-        OpenVrUiCanvas.Card(pixels, 12, 360, 336, 56, UiTheme.AccentDark);
-        OpenVrPhoneMenuLabels.DrawCentered(pixels, value.VideoState == OpenVrVideoApplyState.Applying ? 28 : 27, 180, 388);
-        if (value.VideoState == OpenVrVideoApplyState.Failed) { OpenVrPhoneMenuLabels.Draw(pixels, 29, 20, 440); }
-        if (value.VideoState == OpenVrVideoApplyState.Applied) { OpenVrPhoneMenuLabels.Draw(pixels, 30, 20, 440); }
+        OpenVrPhoneMenuLabels.Draw(pixels, 23, 232, 24, UiTheme.Info);
+        bool busy = value.VideoState == OpenVrVideoApplyState.Applying;
+        if (value.EncoderAvailable)
+        {
+            MotionNumber(pixels, 24, ResolutionTop + 8, options.Resolution, percentage: true, busy: busy);
+            MotionNumber(pixels, 25, BitrateTop + 8, options.Bitrate, busy: busy);
+            MotionNumber(pixels, 26, FrameRateTop + 8, options.FrameRate, busy: busy);
+        }
+        int top = ShellTop(value.EncoderAvailable);
+        OpenVrPhoneMenuLabels.Draw(pixels, 32, 20, top);
+        OpenVrPhoneMenuLabels.Draw(pixels, 33, 20, top + 28, UiTheme.TextSecondary);
+        int choices = ShellChoiceTop(value.EncoderAvailable);
+        ShellChoice(pixels, ClassicShellX, choices, 34, options.ClassicShell, busy);
+        ShellChoice(pixels, OrnateShellX, choices, 35, !options.ClassicShell, busy);
+        int apply = ApplyTop(value.EncoderAvailable);
+        OpenVrUiCanvas.Card(pixels, DiscardX, apply, DiscardWidth, 56, busy ? UiTheme.Surface : UiTheme.SurfaceRaised);
+        OpenVrPhoneMenuLabels.DrawCentered(pixels, 36, DiscardX + DiscardWidth / 2, apply + 28);
+        OpenVrUiCanvas.Card(pixels, ApplyX, apply, ApplyWidth, 56, busy ? UiTheme.Selection : UiTheme.PrimaryAction);
+        OpenVrPhoneMenuLabels.DrawCentered(pixels, busy ? 28 : 27, ApplyX + ApplyWidth / 2, apply + 28);
+        if (value.VideoState == OpenVrVideoApplyState.Failed) { Result(pixels, 29, false, apply + 72); }
+        if (value.VideoState == OpenVrVideoApplyState.Applied) { Result(pixels, 30, true, apply + 72); }
+    }
+
+    private static void ShellChoice(byte[] pixels, int x, int y, int label, bool selected, bool busy)
+    {
+        OpenVrUiCanvas.Card(pixels, x, y, ShellChoiceWidth, StepHeight,
+            selected ? UiTheme.Selection : busy ? UiTheme.Surface : UiTheme.SurfaceRaised);
+        if (selected)
+        {
+            OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Check, x + 7, y + 16, 20, UiTheme.Focus);
+        }
+        OpenVrPhoneMenuLabels.DrawCentered(pixels, label, x + ShellChoiceWidth / 2 + (selected ? 11 : 0), y + StepHeight / 2);
     }
 
     private static void PaintMotion(byte[] pixels, OpenVrMenuVisual value)
     {
-        OpenVrPlayspaceMotionOptions options = value.MotionOptions ?? OpenVrPlayspaceMotionOptions.Default;
         OpenVrUiCanvas.Card(pixels, 0, 0, 360, OpenVrPhoneMenuLayout.MotionHeight, UiTheme.Surface, 14);
         OpenVrUiCanvas.Card(pixels, 12, 12, 336, 56, UiTheme.SurfaceRaised);
         OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Back, 24, 26, 28);
         OpenVrPhoneMenuLabels.Draw(pixels, 11, 64, 24);
+        OpenVrPhoneMenuLabels.Draw(pixels, 10, 190, 24, UiTheme.Info);
         MotionNumber(pixels, 3, 88, value.Multiplier, multiplier: true);
-        MotionNumber(pixels, 13, 158, options.FlingStrength);
-        MotionNumber(pixels, 14, 228, options.Gravity);
-        MotionNumber(pixels, 15, 298, options.Friction);
+        MotionNumber(pixels, 13, 158, value.FlingStrength);
+        MotionNumber(pixels, 14, 228, value.Gravity);
+        MotionNumber(pixels, 15, 298, value.Friction);
         OpenVrPhoneMenuLabels.Draw(pixels, 22, 20, 350);
         OpenVrUiCanvas.Card(pixels, 12, 384, 336, 54, UiTheme.SurfaceRaised);
-        OpenVrPhoneMenuLabels.DrawCentered(pixels, options.ResetAllOffsets ? 17 : 16, 180, 411);
+        OpenVrPhoneMenuLabels.DrawCentered(pixels, value.ResetAllOffsets ? 17 : 16, 180, 411);
         OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.ChevronLeft, 22, 398, 28);
         OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.ChevronRight, 310, 398, 28);
-        int saveLabel = value.MotionSaveState switch
-        {
-            OpenVrMotionSaveState.Failed => 21,
-            _ => -1,
-        };
-        if (saveLabel >= 0) { OpenVrPhoneMenuLabels.Draw(pixels, saveLabel, 20, 456); }
+        if (value.MotionSaveFailed) { Result(pixels, 21, false, 446); }
     }
 
-    private static void MotionNumber(byte[] pixels, int label, int top, float value, bool multiplier = false, bool percentage = false)
+    private static void Result(byte[] pixels, int label, bool success, int top)
+    {
+        OpenVrUiCanvas.Rounded(pixels, 12, top, 336, 48, 10, success ? UiTheme.SuccessSurface : UiTheme.DangerSurface);
+        OpenVrMenuIcons.Draw(pixels, success ? OpenVrMenuIcon.Check : OpenVrMenuIcon.CloseCircle, 24, top + 10, 28);
+        OpenVrPhoneMenuLabels.Draw(pixels, label, 64, top + 8, success ? UiTheme.Success : UiTheme.Danger);
+    }
+
+    private static int NumberWidth(string text)
+    {
+        int width = 0;
+        foreach (char c in text) { width += OpenVrUiCanvas.Advance(c, 1); }
+        return width;
+    }
+
+    private static void MotionNumber(byte[] pixels, int label, int top, float value, bool multiplier = false, bool percentage = false, bool busy = false)
     {
         OpenVrPhoneMenuLabels.Draw(pixels, label, 20, top);
-        OpenVrUiCanvas.Card(pixels, 170, top - 8, 48, 52, UiTheme.SurfaceRaised);
-        OpenVrUiCanvas.Card(pixels, 298, top - 8, 48, 52, UiTheme.SurfaceRaised);
-        OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Minus, 180, top + 4, 28);
+        OpenVrUiCanvas.Card(pixels, MinusX, top - 8, StepWidth, StepHeight, busy ? UiTheme.Surface : UiTheme.SurfaceRaised);
+        OpenVrUiCanvas.Card(pixels, PlusX, top - 8, StepWidth, StepHeight, busy ? UiTheme.Surface : UiTheme.SurfaceRaised);
+        OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Minus, MinusX + 11, top + 4, 28, busy ? UiTheme.TextMuted : UiTheme.Info);
         string number = multiplier ? value.ToString("0", CultureInfo.InvariantCulture) + "×" : value.ToString("0.#", CultureInfo.InvariantCulture);
         if (percentage) { number += "%"; }
-        float size = number.Length > 4 ? 0.8f : 1f;
-        int width = (int)(18 * size) * (number.Length - 1) + (int)(24 * size);
-        OpenVrUiCanvas.Text(pixels, number, 258 - width / 2, top + 18 - (int)(16 * size), size);
-        OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Plus, 308, top + 4, 28);
+        OpenVrUiCanvas.Text(pixels, number, (MinusX + StepWidth + PlusX - NumberWidth(number)) / 2, top + 2);
+        OpenVrMenuIcons.Draw(pixels, OpenVrMenuIcon.Plus, PlusX + 11, top + 4, 28, busy ? UiTheme.TextMuted : UiTheme.Info);
     }
 
     public static void PaintKeypad(byte[] pixels, int digitCount)
@@ -179,7 +210,7 @@ internal static class OpenVrPhoneMenuPixels
     {
         OpenVrUiCanvas.Rounded(pixels, 256, top, 84, 36, 18, enabled ? UiTheme.SwitchOn : grouped ? UiTheme.Surface : UiTheme.SurfaceRaised);
         OpenVrPhoneMenuLabels.Draw(pixels, enabled ? 5 : 6, enabled ? 268 : 290, top + 2);
-        OpenVrUiCanvas.Rounded(pixels, enabled ? 308 : 260, top + 4, 28, 28, 14, UiTheme.TextPrimary);
+        OpenVrUiCanvas.Rounded(pixels, enabled ? 308 : 260, top + 4, 28, 28, 14, enabled ? 0xFF96FFDC : UiTheme.TextPrimary);
     }
 
     private static void Text(byte[] pixels, string text, int x, int y, int scale) =>

@@ -1,9 +1,16 @@
 namespace VRPhoneScreenOverlay.SteamVR;
 
 /// <summary>Resolves only the user-selected binding directory, never binding-file links.</summary>
-internal static class OpenVrBindingDirectoryRoot
+public static class OpenVrBindingDirectoryRoot
 {
     private const int _maximumRedirects = 32;
+
+    public static string ResolveUserDocumentsInput()
+    {
+        string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments, Environment.SpecialFolderOption.DoNotVerify);
+        if (!Path.IsPathFullyQualified(documents)) { throw new IOException("无法定位用户文档目录"); }
+        return Resolve(Path.Combine(documents, "steamvr", "input"));
+    }
 
     internal static string Resolve(string configuredDirectory)
     {

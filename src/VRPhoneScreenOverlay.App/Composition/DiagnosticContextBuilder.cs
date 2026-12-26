@@ -52,6 +52,15 @@ internal static class DiagnosticContextBuilder
                 ["androidReason"] = android.ReasonCode,
                 ["videoState"] = video.State.ToString(),
                 ["videoReason"] = video.ReasonCode,
+                ["videoSubmissionBackend"] = video.SubmissionBackend,
+                ["lastVideoBackendFallback"] = videoDiagnostics.BackendFallbackReason,
+                ["phoneAudioActualOutput"] = audio.OutputDeviceId switch
+                {
+                    "" => "inactive",
+                    "phone" => "phone",
+                    "windows-default" => "windows-default",
+                    _ => "selected-endpoint"
+                },
                 ["audioState"] = audio.State.ToString(),
                 ["audioReason"] = audio.ReasonCode,
                 ["controlState"] = control.State.ToString(),
@@ -83,6 +92,13 @@ internal static class DiagnosticContextBuilder
             new Dictionary<string, object?>
             {
                 ["controllerHand"] = settings.ControllerHand.ToString(),
+                ["requestedVideoBackend"] = settings.UseDx12 ? "DX12" : "DX11",
+                ["requestedPhoneAudioOutput"] = settings.PhoneAudioOutput switch
+                {
+                    "" => "windows-default",
+                    "phone" => "phone",
+                    _ => "selected-endpoint"
+                },
                 ["resolutionPercent"] = settings.VideoResolutionPercent,
                 ["bitrateMbps"] = settings.VideoBitrateMbps,
                 ["maximumFps"] = settings.VideoMaximumFramesPerSecond,
@@ -141,6 +157,9 @@ internal static class DiagnosticContextBuilder
                 playspace.OffsetY,
                 playspace.OffsetZ)
             {
+                EncodedDrops = videoDiagnostics.EncodedDrops,
+                DecodedReplacements = videoDiagnostics.DecodedReplacements,
+                BusyTextureDrops = videoDiagnostics.BusyTextureDrops,
                 EncodedQueueBytes = videoDiagnostics.EncodedQueueBytes,
                 PeakEncodedQueueBytes = videoDiagnostics.PeakEncodedQueueBytes,
                 EncodedQueueByteOverflows = videoDiagnostics.EncodedQueueByteOverflows,

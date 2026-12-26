@@ -5,10 +5,13 @@ namespace VRPhoneScreenOverlay.Session;
 /// <summary>Capacity one, no waiting queue: concurrent requests are rejected, never accumulated.</summary>
 public sealed class TranslationWorkflow(
     ITranslationFrameSource frames,
-    ITranslationModelClient model,
+    Func<TranslationApiSource, ITranslationModelClient> selectModel,
     ITranslationHistory history,
     TimeProvider? clock = null)
 {
+    public TranslationWorkflow(ITranslationFrameSource frames, ITranslationModelClient model,
+        ITranslationHistory history, TimeProvider? clock = null) : this(frames, _ => model, history, clock) { }
+
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private int _busy;
     public bool IsBusy => Volatile.Read(ref _busy) != 0;
@@ -26,6 +29,7 @@ public sealed class TranslationWorkflow(
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var model = selectModel(preferences.ApiSource);
             if (frames is IArmedTranslationFrameSource armed)
             {
                 captureLifetime.CancelAfter(TimeSpan.FromSeconds(8));

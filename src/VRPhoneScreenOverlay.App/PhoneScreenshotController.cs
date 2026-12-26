@@ -2,6 +2,7 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using VRPhoneScreenOverlay.Android;
 using VRPhoneScreenOverlay.Contracts;
+using VRPhoneScreenOverlay.Presentation;
 using VRPhoneScreenOverlay.SteamVR;
 
 namespace VRPhoneScreenOverlay.App;
@@ -86,6 +87,9 @@ internal sealed class PhoneScreenshotController : IAsyncDisposable
                     {
                         "SCREENSHOT_PHONE_UNAVAILABLE" => "请先连接手机",
                         "SCREENSHOT_PHONE_CHANGED" => "手机连接已变化，请重试",
+                        "HARMONY_GALLERY_UNAVAILABLE" => "鸿蒙设备未开放此图库的调试导入",
+                        "HARMONY_GALLERY_UNCONFIRMED" => "已传输，鸿蒙图库尚未确认收录",
+                        "HARMONY_GALLERY_CONFLICT" => "图库中存在同名文件，已停止传输",
                         "SCREENSHOT_TRANSFER_FAILED" => "发送失败，请检查手机连接或空间",
                         "SCREENSHOT_SCAN_FAILED" => "已保存到 Pictures/VRPSO，相册刷新失败",
                         "TRANSLATION_VR_UNAVAILABLE" => "SteamVR 尚未就绪",
@@ -153,22 +157,18 @@ internal sealed class PhoneScreenshotController : IAsyncDisposable
         BitmapData data = bitmap.LockBits(new Rectangle(0, 0, 64, 64), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
         try { Marshal.Copy(data.Scan0, pixels, 0, pixels.Length); }
         finally { bitmap.UnlockBits(data); }
-        for (int i = 0; i < pixels.Length; i += 4) { (pixels[i], pixels[i + 2]) = (pixels[i + 2], pixels[i]); }
-        // Match the existing VR gear/translation/clipboard shell exactly. Draw
-        // glyphs separately so desktop SurfaceRaised/BorderSoft cannot tint it.
         for (int y = 0; y < 64; y++)
         {
             for (int x = 0; x < 64; x++)
             {
                 int i = (y * 64 + x) * 4;
-                float qx = MathF.Abs(x - 31.5f) - 20, qy = MathF.Abs(y - 31.5f) - 20;
-                float edge = MathF.Sqrt(Math.Max(qx, 0) * Math.Max(qx, 0) + Math.Max(qy, 0) * Math.Max(qy, 0)) + Math.Min(Math.Max(qx, qy), 0) - 12;
-                float rim = Math.Clamp(1 + edge, 0, 1);
+                var background = VrButtonBackground.Pixel(x, y);
+                byte blue = pixels[i], red = pixels[i + 2]; // GDI supplies BGRA.
                 float ink = pixels[i + 3] / 255f;
-                pixels[i] = (byte)(pixels[i] * ink + (22 + 50 * rim) * (1 - ink));
-                pixels[i + 1] = (byte)(pixels[i + 1] * ink + (26 + 55 * rim) * (1 - ink));
-                pixels[i + 2] = (byte)(pixels[i + 2] * ink + (33 + 60 * rim) * (1 - ink));
-                pixels[i + 3] = (byte)(Math.Clamp(0.5f - edge, 0, 1) * 255);
+                pixels[i] = (byte)(red * ink + background.Red * (1 - ink));
+                pixels[i + 1] = (byte)(pixels[i + 1] * ink + background.Green * (1 - ink));
+                pixels[i + 2] = (byte)(blue * ink + background.Blue * (1 - ink));
+                pixels[i + 3] = background.Alpha;
             }
         }
         return pixels;

@@ -10,6 +10,7 @@ internal static class SettingsControlPolicy
         VideoBitrateMbps = draft.VideoBitrateMbps,
         VideoMaximumFramesPerSecond = draft.VideoMaximumFramesPerSecond,
         VideoUploadMode = draft.VideoUploadMode,
+        ClassicPhoneShell = draft.ClassicPhoneShell,
     };
     public static bool CanUseResolutionSelector(
         bool generalOperationInProgress,
@@ -17,9 +18,12 @@ internal static class SettingsControlPolicy
         int nativeHeight) =>
         !generalOperationInProgress && nativeWidth > 0 && nativeHeight > 0;
 
+    public static bool CanUseImmediateSettings(bool generalOperationInProgress, bool immediateSettingsInProgress) =>
+        !generalOperationInProgress && !immediateSettingsInProgress;
+
     public static bool CanUsePendingSettingsActions(
         bool generalOperationInProgress,
         bool immediateSettingsInProgress,
         bool settingsDirty) =>
-        !generalOperationInProgress && !immediateSettingsInProgress && settingsDirty;
+        CanUseImmediateSettings(generalOperationInProgress, immediateSettingsInProgress) && settingsDirty;
 }

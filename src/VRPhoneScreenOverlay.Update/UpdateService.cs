@@ -36,7 +36,10 @@ public sealed record UpdateCheckResult(
     string Message,
     UpdateRelease? Release);
 
-public sealed record UpdateDownloadProgress(long ReceivedBytes, long TotalBytes);
+public sealed record UpdateDownloadProgress(long ReceivedBytes, long TotalBytes)
+{
+    public string? RestartReason { get; init; }
+}
 
 public sealed record PreparedUpdate(
     string Version,

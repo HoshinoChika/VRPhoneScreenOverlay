@@ -36,6 +36,7 @@ public sealed class LocalDiagnosticReadTools(string logDirectory)
             if (!Directory.Exists(logDirectory)) { return Result("unavailable", "没有可读取的近期日志。"); }
             string[] paths = Directory.EnumerateFiles(logDirectory, "android-*.jsonl").Take(129).ToArray();
             if (paths.Length > 128) { return Result("unavailable", "日志目录超过本次读取范围。"); }
+            DiagnosticSanitizer sanitizer = new();
             foreach (string path in paths.OrderByDescending(p => p, StringComparer.Ordinal).Take(2).OrderBy(p => p, StringComparer.Ordinal))
             {
                 token.ThrowIfCancellationRequested();
@@ -56,8 +57,12 @@ public sealed class LocalDiagnosticReadTools(string logDirectory)
                         using JsonDocument document = JsonDocument.Parse(line, new JsonDocumentOptions { MaxDepth = 24 });
                         JsonElement root = document.RootElement;
                         if (!root.TryGetProperty("timestamp", out JsonElement stamp) || !stamp.TryGetDateTimeOffset(out DateTimeOffset at) || at < start.AddMinutes(-10)) { continue; }
-                        string Read(string key, int limit) => root.TryGetProperty(key, out JsonElement value) && value.ValueKind == JsonValueKind.String
-                            ? DiagnosticSanitizer.SanitizeText(value.GetString()!)[..Math.Min(DiagnosticSanitizer.SanitizeText(value.GetString()!).Length, limit)] : "unknown";
+                        string Read(string key, int limit)
+                        {
+                            if (!root.TryGetProperty(key, out JsonElement value) || value.ValueKind != JsonValueKind.String) { return "unknown"; }
+                            string safeText = sanitizer.SanitizeText(value.GetString()!);
+                            return safeText[..Math.Min(safeText.Length, limit)];
+                        }
                         // Keep metadata, never original exception text, command arguments, serials or arbitrary object fields.
                         string safe = $"at={at:O};event={Read("eventName", 70)};reason={Read("reasonCode", 80)};message={Read("message", 160)}";
                         lines.Add(safe.Replace('\r', ' ').Replace('\n', ' '));

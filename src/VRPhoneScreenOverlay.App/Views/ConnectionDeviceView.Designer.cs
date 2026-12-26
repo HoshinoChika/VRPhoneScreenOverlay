@@ -113,7 +113,6 @@ partial class ConnectionDeviceView
         connectButton.Size = new Size(88, 30);
         connectButton.Name = "connectButton";
         connectButton.Text = "连接";
-        connectButton.Tone = UiButtonTone.Success;
         connectButton.CausesValidation = false;
         // forgetButton
         forgetButton.Location = new Point(196, 214);

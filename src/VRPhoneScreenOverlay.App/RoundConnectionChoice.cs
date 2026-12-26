@@ -23,7 +23,7 @@ public sealed class RoundConnectionChoice : RadioButton
         using Pen border = new(Checked ? UiPalette.Accent : UiPalette.BorderSoft, 1.5f);
         using Pen frame = new(Checked ? UiPalette.Accent : UiPalette.BorderSoft, Math.Max(1, Height / 24f));
         using GraphicsPath outline = SurfacePanel.CreateRoundedRectangle(new Rectangle(1, 1, Width - 3, Height - 3), (int)(Height * .24f));
-        using SolidBrush body = new(BackColor);
+        using SolidBrush body = new(Checked && Enabled ? UiPalette.Selection : BackColor);
         pevent.Graphics.FillPath(body, outline);
         pevent.Graphics.DrawPath(frame, outline);
         pevent.Graphics.FillEllipse(fill, circle);

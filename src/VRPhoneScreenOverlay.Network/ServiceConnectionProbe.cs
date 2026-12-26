@@ -28,13 +28,7 @@ public sealed class ServiceConnectionProbe : IDisposable
             if (!response.IsSuccessStatusCode) { return false; }
             await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
             byte[] bytes = new byte[4097];
-            int length = 0;
-            while (length < bytes.Length)
-            {
-                int read = await stream.ReadAsync(bytes.AsMemory(length), deadline.Token).ConfigureAwait(false);
-                if (read == 0) { break; }
-                length += read;
-            }
+            int length = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, deadline.Token).ConfigureAwait(false);
             if (length > 4096) { return false; }
             using var json = JsonDocument.Parse(bytes.AsMemory(0, length));
             return json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True;

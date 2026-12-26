@@ -1,7 +1,6 @@
 using VRPhoneScreenOverlay.App.Views;
 using VRPhoneScreenOverlay.Contracts;
 using VRPhoneScreenOverlay.Session;
-using VRPhoneScreenOverlay.Settings;
 
 namespace VRPhoneScreenOverlay.App;
 
@@ -49,11 +48,56 @@ internal sealed partial class MainForm
         VideoPageView videoPage = new() { Location = UiLayoutMetrics.PageLocation };
         AboutPageView aboutPage = new() { Location = UiLayoutMetrics.PageLocation };
 
+        _desktopButton = homePage.DesktopButton;
+        _desktopButton.Click += OnDesktopPhoneClicked;
         _motionView = homePage.MotionPanel;
         _inertiaToggle = homePage.InertiaToggle;
         _inertiaToggle.CheckedChanged += OnMotionParametersChanged;
         _motionView.ParametersChanged += OnMotionParametersChanged;
         _wirelessView = homePage.WirelessPanel;
+        _wirelessView.BindPlatformSwitch(_uiOperations, () => _phone.Preferences, async () =>
+        {
+            if (_wirelessOperation is { } wireless) { await wireless.CancelAsync(); }
+            if (_wirelessCompletion is { } pending) { await pending.Task; }
+        }, async settings =>
+        {
+            bool applied = false;
+            await RunUiOperationAsync("正在切换手机连接…", async token =>
+            {
+                await CloseDesktopPhoneAsync();
+                await _phone.ChangeAsync(settings, _mediaSession.StopForConnectionChangeAsync, token);
+                applied = true;
+            }, resultTarget: _wirelessView.PlatformStatus);
+            return applied;
+        }, applied =>
+        {
+            if (applied)
+            {
+                var current = _settings.Snapshot.Value;
+                _phoneOverlay.ConfigureLockScreenFeatures(current.KeepAwakeWhileGrabbed, current.VrUnlockKeypadEnabled);
+                UpdatePhoneView(_phone.Snapshot);
+                ConfigurePhoneAutomation();
+                if (_vrMenu.OpenRequested) { _mediaSession.RequestAutomaticStart(); }
+            }
+            TryStartAutomaticQr();
+        }, _formLifetime.Token);
+        _wirelessView.TextRequested += async (_, _) =>
+        {
+            if (_operationInProgress || _phone.Snapshot.SelectedDevice?.DeviceKey is not { } key) { return; }
+            string text = _wirelessView.TakeText();
+            if (text.Length != 0) { await RunUiOperationAsync("正在发送文字…", token => _phone.SendHarmonyTextAsync(key, text, token), resultTarget: _wirelessView.PlatformStatus); }
+        };
+        _wirelessView.HarmonySelectionRequested += async (_, _) =>
+        {
+            if (_operationInProgress || _wirelessView.HarmonyDeviceKey is not { } key) { return; }
+            await RunUiOperationAsync("正在选择鸿蒙设备…", async token =>
+            {
+                await CloseDesktopPhoneAsync();
+                await _mediaSession.StopForConnectionChangeAsync(token);
+                await _phone.SelectDeviceAsync(key, token);
+                if (_vrMenu.OpenRequested) { _mediaSession.RequestAutomaticStart(); }
+            });
+        };
         _wirelessView.VisibleChanged += (_, _) =>
         {
             if (!_wirelessView.Visible) { _wirelessOperation?.Cancel(); _wirelessView.ShowQr(null); }
@@ -71,10 +115,8 @@ internal sealed partial class MainForm
         _wirelessView.DeviceManager.SaveButton.Click += OnManagedDeviceSave;
         _wirelessView.DeviceManager.ConnectButton.Click += OnManagedDeviceConnect;
         _wirelessView.DeviceManager.ForgetButton.Click += OnManagedDeviceForget;
-        _phoneStatus = homePage.PhoneStatus;
-        _phoneName = homePage.PhoneName;
+        _homePage = homePage;
         _phoneDetails = homePage.PhoneDetails;
-        _adbDetail = homePage.AdbDetail;
         _videoStatus = homePage.VideoStatus;
         _audioStatus = homePage.AudioStatus;
         _controlStatus = homePage.ControlStatus;
@@ -90,27 +132,26 @@ internal sealed partial class MainForm
         _deviceList = homePage.DeviceList;
         _historyDeviceList = _wirelessView.HistoryDeviceList;
         _refreshButton = homePage.RefreshButton;
-        _videoProbeButton = homePage.VideoProbeButton;
         _operationStatus = homePage.OperationStatus;
         _controlStatus.Click += (_, _) =>
         {
-            if (_phoneControl.Snapshot is { State: PhoneControlState.Ready, ServerOutput.InputPermissionRefusalObserved: true })
+            if (_phoneControl.Snapshot.InputPermissionDenied)
             { shell.ShowContextHelp(_controlStatus, PhoneControlService.InputPermissionDeniedMessage); }
         };
         _bindingGuideView = featuresPage;
         _bindingGuideView.ControllerSelector.SetNodes(ControllerBindingGuideService.Choices.Select(
             choice => new FixedChoiceNode<string>(choice.Key, choice.Label)), "pico_controller");
         _bindingGuideView.RefreshButton.Click += OnBindingGuideRequested;
-        _bindingGuideView.RestoreBindingsButton.Click += OnRestoreDefaultBindingsClicked;
+        _bindingGuideView.RestoreBindingsButton.Click += OnRestoreFunctionBindingsClicked;
         _bindingGuideView.ControllerSelector.SelectedValueChanged += OnBindingGuideRequested;
 
-        _controllerHandSelector = featuresPage.HandSelector;
         _videoView = videoPage;
         _uploadModeSelector = videoPage.UploadSelector;
         _resolutionSelector = videoPage.ResolutionSelector;
         _bitrateSelector = videoPage.BitrateSelector;
         _frameRateSelector = videoPage.FrameRateSelector;
-        _steamVrBindingsButton = featuresPage.OpenBindingsButton;
+        _steamVrBindingsButton = settingsPage.HardwareBindingsButton;
+        settingsPage.RestoreHardwareBindingsButton.Click += OnRestoreHardwareBindingsClicked;
         _keepAwakeWhileGrabbedToggle = settingsPage.KeepAwakeWhileGrabbedToggle;
         _vrUnlockKeypadToggle = settingsPage.VrUnlockKeypadToggle;
         _settingsView = settingsPage;
@@ -121,7 +162,6 @@ internal sealed partial class MainForm
         _steamVrBindingNotice = featuresPage.BindingNotice;
         _videoOperationStatus = videoPage.Status;
 
-        _updateChannelSelector = aboutPage.UpdateChannelSelector;
         _checkUpdateButton = aboutPage.CheckUpdateButton;
         _aboutPage = aboutPage;
         _prepareDiagnosticsButton = aboutPage.UploadDiagnosticsButton;
@@ -133,34 +173,7 @@ internal sealed partial class MainForm
         _aboutOperationStatus = aboutPage.OperationStatus;
         aboutPage.SetProductDetails($"版本 {DisplayVersion}");
 
-        _runtimeStatus = new Label
-        {
-            AutoSize = false,
-            Text = FormatRuntimeStatus(),
-            Visible = false,
-        };
-        shell.Controls.Add(_runtimeStatus);
-
-        _controllerHandSelector.SetNodes(
-        [
-            new(ControllerHandPreference.Left, "左手"),
-            new(ControllerHandPreference.Right, "右手"),
-        ],
-        _pendingSettings.ControllerHand);
-        _bitrateSelector.SetNodes(
-            AppSettingsPolicy.VideoBitratesMbps.Order().Select(
-                value => new FixedChoiceNode<int>(value, $"{value} Mbps")),
-            _pendingSettings.VideoBitrateMbps);
-        _frameRateSelector.SetNodes(
-            AppSettingsPolicy.VideoMaximumFrameRates.Order().Select(
-                value => new FixedChoiceNode<int>(value, $"{value} FPS")),
-            _pendingSettings.VideoMaximumFramesPerSecond);
-        _updateChannelSelector.SetNodes(
-        [
-            new(UpdateChannel.Beta, "测试"),
-        ],
-        UpdateChannel.Beta);
-        _updateChannelSelector.Enabled = false;
+        videoPage.SetQualityChoices(_pendingSettings.VideoBitrateMbps, _pendingSettings.VideoMaximumFramesPerSecond);
         _diagnosticIssueTypeComboBox.SetItems(
             _diagnosticIssueTypes.Select(item => item.Label));
 

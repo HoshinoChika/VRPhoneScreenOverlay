@@ -22,26 +22,27 @@ public sealed class VrVideoSettingsController : IAsyncDisposable, IDisposable
         using PeriodicTimer timer = new(TimeSpan.FromMilliseconds(100));
         (int Width, int Height) previousDimensions = default;
         IReadOnlyList<int> resolutions = [100];
-        AppSettings? previousSettings = null;
+        OpenVrVideoOptions? published = null;
         try
         {
             do
             {
+                bool harmony = phone is PhonePlatformConnection { Preferences.Enabled: true };
                 AppSettings current = settings.Snapshot.Value;
-                AndroidDeviceDetails? device = phone.Snapshot.SelectedDevice;
+                AndroidDeviceDetails? device = harmony ? null : phone.Snapshot.SelectedDevice;
                 (int Width, int Height) dimensions = (device?.NativeDisplayWidth ?? 0, device?.NativeDisplayHeight ?? 0);
-                if (dimensions != previousDimensions || current != previousSettings)
+                if (dimensions != previousDimensions)
                 {
-                    if (dimensions != previousDimensions)
-                    {
-                        resolutions = dimensions is { Width: > 0, Height: > 0 }
-                            ? VideoResolutionProfiles.Create(dimensions.Width, dimensions.Height)
-                                .Select(value => value.Percent).Order().ToArray() : [100];
-                        previousDimensions = dimensions;
-                    }
-                    Publish(current);
-                    previousSettings = current;
+                    resolutions = dimensions is { Width: > 0, Height: > 0 }
+                        ? VideoResolutionProfiles.Create(dimensions.Width, dimensions.Height)
+                            .Reverse().Select(value => value.Percent).ToArray() : [100];
+                    previousDimensions = dimensions;
+                    published = null;
                 }
+                if (published is null || published.Resolution != current.VideoResolutionPercent ||
+                    published.ClassicShell != current.ClassicPhoneShell ||
+                    published.Bitrate != current.VideoBitrateMbps || published.FrameRate != current.VideoMaximumFramesPerSecond)
+                { Publish(current); }
                 if (channel.Take() is { } request)
                 {
                     bool success = false;
@@ -49,12 +50,17 @@ public sealed class VrVideoSettingsController : IAsyncDisposable, IDisposable
                     {
                         using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                         deadline.CancelAfter(TimeSpan.FromSeconds(45));
-                        await application.ApplyAsync(settings.Snapshot.Value with
+                        AppSettings candidate = settings.Snapshot.Value with { ClassicPhoneShell = request.ClassicShell };
+                        if (!harmony)
                         {
-                            VideoResolutionPercent = resolutions.Contains(request.Resolution) ? request.Resolution : 100,
-                            VideoBitrateMbps = request.Bitrate,
-                            VideoMaximumFramesPerSecond = request.FrameRate,
-                        }, deadline.Token).ConfigureAwait(false);
+                            candidate = candidate with
+                            {
+                                VideoResolutionPercent = resolutions.Contains(request.Resolution) ? request.Resolution : candidate.VideoResolutionPercent,
+                                VideoBitrateMbps = request.Bitrate,
+                                VideoMaximumFramesPerSecond = request.FrameRate,
+                            };
+                        }
+                        await application.ApplyAsync(candidate, deadline.Token).ConfigureAwait(false);
                         success = true;
                     }
                     catch (SettingsApplyException) { }
@@ -65,8 +71,11 @@ public sealed class VrVideoSettingsController : IAsyncDisposable, IDisposable
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
 
-        void Publish(AppSettings value) => channel.Publish(new(value.VideoResolutionPercent,
-            value.VideoBitrateMbps, value.VideoMaximumFramesPerSecond), resolutions);
+        void Publish(AppSettings value)
+        {
+            published = new(value.VideoResolutionPercent, value.VideoBitrateMbps, value.VideoMaximumFramesPerSecond, value.ClassicPhoneShell);
+            channel.Publish(published, resolutions);
+        }
     }
 
     public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();

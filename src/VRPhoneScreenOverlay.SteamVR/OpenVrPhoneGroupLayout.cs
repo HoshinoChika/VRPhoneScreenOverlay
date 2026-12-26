@@ -9,9 +9,9 @@ internal enum OpenVrPhoneSurface { Phone, Dot, Menu, Keypad, TranslationButton, 
 internal static class OpenVrPhoneGroupLayout
 {
     public static HmdMatrix34_t SurfacePose(OpenVrPhoneSurface surface, HmdMatrix34_t root,
-        float phoneWidth, float aspect, bool hidden)
+        float phoneWidth, float aspect, bool classic = false)
     {
-        HmdMatrix34_t dot = OpenVrPhoneMenuLayout.DotTransform(hidden, root, phoneWidth, aspect, root);
+        HmdMatrix34_t dot = OpenVrPhoneMenuLayout.DotTransform(root, phoneWidth, aspect, classic);
         return surface switch
         {
             OpenVrPhoneSurface.Dot => dot,
@@ -21,7 +21,7 @@ internal static class OpenVrPhoneGroupLayout
             OpenVrPhoneSurface.ScreenshotButton => TranslationButtonPose(TranslationButtonPose(TranslationButtonPose(dot))),
             OpenVrPhoneSurface.ClipboardButton => TranslationButtonPose(TranslationButtonPose(dot)),
             OpenVrPhoneSurface.TranslationButton => TranslationButtonPose(dot),
-            OpenVrPhoneSurface.Keypad => OpenVrPhoneMenuLayout.KeypadTransform(root, phoneWidth, aspect),
+            OpenVrPhoneSurface.Keypad => OpenVrPhoneMenuLayout.KeypadTransform(root, phoneWidth, aspect, classic),
             _ => root,
         };
     }
@@ -42,9 +42,9 @@ internal static class OpenVrPhoneGroupLayout
     }
 
     public static HmdVector3_t Point(OpenVrPhoneSurface surface, HmdMatrix34_t root, float phoneWidth,
-        float aspect, bool hidden, float u, float v)
+        float aspect, float u, float v, bool classic = false)
     {
-        HmdMatrix34_t pose = SurfacePose(surface, root, phoneWidth, aspect, hidden);
+        HmdMatrix34_t pose = SurfacePose(surface, root, phoneWidth, aspect, classic);
         (float width, float height) = surface switch
         {
             OpenVrPhoneSurface.ScreenshotButton => (OpenVrPhoneMenuLayout.DotWidth, OpenVrPhoneMenuLayout.DotWidth),
@@ -68,10 +68,10 @@ internal static class OpenVrPhoneGroupLayout
     }
 
     public static HmdMatrix34_t AnchorScale(OpenVrPhoneSurface surface, HmdMatrix34_t root,
-        float before, float after, float aspect, bool hidden, float u, float v)
+        float before, float after, float aspect, float u, float v, bool classic = false)
     {
-        HmdVector3_t oldPoint = Point(surface, root, before, aspect, hidden, u, v);
-        HmdVector3_t newPoint = Point(surface, root, after, aspect, hidden, u, v);
+        HmdVector3_t oldPoint = Point(surface, root, before, aspect, u, v, classic);
+        HmdVector3_t newPoint = Point(surface, root, after, aspect, u, v, classic);
         root.m3 += oldPoint.v0 - newPoint.v0;
         root.m7 += oldPoint.v1 - newPoint.v1;
         root.m11 += oldPoint.v2 - newPoint.v2;

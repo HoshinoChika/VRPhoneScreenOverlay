@@ -3,7 +3,7 @@ using Valve.VR;
 
 namespace VRPhoneScreenOverlay.SteamVR;
 
-internal sealed class OpenVrPointerOverlayRenderer(CVROverlay overlay) : IDisposable
+internal sealed class OpenVrPointerOverlayRenderer(CVROverlay overlay, OpenVrControllerHand hand) : IDisposable
 {
     private const float _cursorWidthMeters = 0.014f;
     private readonly CVROverlay _overlay = overlay;
@@ -174,7 +174,7 @@ internal sealed class OpenVrPointerOverlayRenderer(CVROverlay overlay) : IDispos
         }
 
         EVROverlayError createError = _overlay.CreateOverlay(
-            "io.github.vrphonescreen.overlay.pointer",
+            "io.github.vrphonescreen.overlay.pointer." + hand,
             "VRPhoneScreen Overlay - Pointer",
             ref _cursorOverlayHandle);
         if (createError != EVROverlayError.None)
@@ -220,7 +220,7 @@ internal sealed class OpenVrPointerOverlayRenderer(CVROverlay overlay) : IDispos
         }
 
         EVROverlayError createError = _overlay.CreateOverlay(
-            "io.github.vrphonescreen.overlay.ray",
+            "io.github.vrphonescreen.overlay.ray." + hand,
             "VRPhoneScreen Overlay - Ray",
             ref _rayOverlayHandle);
         if (createError != EVROverlayError.None)

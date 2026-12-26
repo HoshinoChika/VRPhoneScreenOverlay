@@ -31,3 +31,10 @@ ignored `artifacts/android-build/`; they are not distributed.
 The resource manifest records both the patch SHA256 and the built server SHA256.
 `Verify.ps1` checks these and both extension ids. Runtime validation rejects a
 manifest without message 128 even if its old server matches its own old hash.
+
+For set-clipboard with paste enabled, the control thread waits for Android to finish dispatching the paste key before reading the next command. This prevents adjacent Unicode commits from overwriting the clipboard during the preceding key dispatch. The v4.1 wire format and upstream Android API checks are retained.
+
+On ACTION_CANCEL the patched controller sends the current contact set and clears its pointer table.
+The next gesture may start with either controller.
+
+The desktop-only desktop_keyboard option registers a boot keyboard through scrcpy UhidManager and routes editing keys through it once Android recognizes the device. A closed control connection removes the device. Unsupported devices retain SDK key injection.

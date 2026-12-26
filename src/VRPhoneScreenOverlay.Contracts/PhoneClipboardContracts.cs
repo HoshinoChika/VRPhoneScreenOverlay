@@ -10,6 +10,6 @@ public sealed record PhoneClipboardEntry(Guid Id, string Text, Uri? Url, DateTim
 
 public interface IVideoLinkResolver
 {
-    public bool Supports(Uri source) => false;
-    public Task<string> ResolveAsync(Uri source, CancellationToken cancellationToken);
+    /// <returns>The playback URL, or null for a link the service does not support.</returns>
+    public Task<string?> ResolveAsync(Uri source, CancellationToken cancellationToken);
 }

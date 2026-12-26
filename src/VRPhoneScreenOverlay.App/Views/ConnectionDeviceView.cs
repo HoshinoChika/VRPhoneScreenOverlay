@@ -147,6 +147,7 @@ public partial class ConnectionDeviceView : UserControl
         renameTextBox.ReadOnly = busy;
         saveButton.Enabled = !busy && HasChanges && valid;
         connectButton.Enabled = _canConnect && !busy && valid;
+        connectButton.Primary = connectButton.Enabled && !HasChanges;
         forgetButton.Enabled = !busy;
         cancelButton.Enabled = !busy;
     }

@@ -113,12 +113,6 @@ internal sealed partial class MainForm
         {
             await RunAboutOperationAsync(async token =>
             {
-                Progress<UpdateDownloadProgress> progress = new(value =>
-                {
-                    if (IsDisposed || Disposing) { return; }
-                    int percent = value.TotalBytes > 0 ? (int)Math.Clamp(value.ReceivedBytes * 100 / value.TotalBytes, 0, 100) : 0;
-                    _closeConfirmation.Description.Text = $"正在下载更新… {percent}%";
-                });
                 using CancellationTokenSource download = CancellationTokenSource.CreateLinkedTokenSource(token);
                 download.CancelAfter(TimeSpan.FromMinutes(10));
                 _updateDownloadCancellation = download;
@@ -127,7 +121,17 @@ internal sealed partial class MainForm
                 try
                 {
                     _closeConfirmation.Description.Text = "正在准备更新…";
-                    PreparedUpdate prepared = await _updateService.DownloadAndStageAsync(release, progress, download.Token).ConfigureAwait(true);
+                    PreparedUpdate prepared;
+                    using (UpdateDownloadDisplayProgress progress = new((text, restartReason) =>
+                    {
+                        if (IsDisposed || Disposing) { return; }
+                        if (restartReason is not null) { _lastUpdateFailureKind = $"body-retry-1/{restartReason}"; }
+                        if (!download.IsCancellationRequested) { _closeConfirmation.Description.Text = text; }
+                    }))
+                    {
+                        prepared = await _updateService.DownloadAndStageAsync(release, progress, download.Token).ConfigureAwait(true);
+                        if (progress.RestartReason is { } reason) { _lastUpdateFailureKind = $"body-retry-1/{reason}"; }
+                    }
                     download.Token.ThrowIfCancellationRequested();
                     _lastUpdateReason = UpdateReasonCodes.Restarting;
                     _closeConfirmation.Description.Text = "校验通过，正在重启…";

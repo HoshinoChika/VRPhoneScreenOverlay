@@ -1,3 +1,18 @@
+diff --git a/server/src/main/java/com/genymobile/scrcpy/Options.java b/server/src/main/java/com/genymobile/scrcpy/Options.java
+index 26a6ba9..e24a45f 100644
+--- a/server/src/main/java/com/genymobile/scrcpy/Options.java
++++ b/server/src/main/java/com/genymobile/scrcpy/Options.java
+@@ -62,0 +63 @@ public class Options {
++    private boolean desktopKeyboard;
+@@ -233,0 +235,4 @@ public class Options {
++    public boolean getDesktopKeyboard() {
++        return desktopKeyboard;
++    }
++
+@@ -458,0 +464,3 @@ public class Options {
++                case "desktop_keyboard":
++                    options.desktopKeyboard = Boolean.parseBoolean(value);
++                    break;
 diff --git a/server/src/main/java/com/genymobile/scrcpy/control/ControlMessage.java b/server/src/main/java/com/genymobile/scrcpy/control/ControlMessage.java
 index 777873b..2c332cc 100644
 --- a/server/src/main/java/com/genymobile/scrcpy/control/ControlMessage.java
@@ -14,10 +29,26 @@ index b2591d6..325ec95 100644
 +            case ControlMessage.TYPE_GUARDED_WAKE:
 +            case ControlMessage.TYPE_USER_ACTIVITY:
 diff --git a/server/src/main/java/com/genymobile/scrcpy/control/Controller.java b/server/src/main/java/com/genymobile/scrcpy/control/Controller.java
-index 55d6e11..28889cf 100644
+index 55d6e11..67fba21 100644
 --- a/server/src/main/java/com/genymobile/scrcpy/control/Controller.java
 +++ b/server/src/main/java/com/genymobile/scrcpy/control/Controller.java
-@@ -391,0 +392,11 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
+@@ -105,0 +106 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
++    private int lastTouchDisplayId = Device.DISPLAY_ID_NONE;
+@@ -110,0 +112,2 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
++    private final boolean desktopKeyboardRequested;
++    private DesktopKeyboard desktopKeyboard;
+@@ -115,0 +119 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
++        desktopKeyboardRequested = options.getDesktopKeyboard();
+@@ -243,0 +248,8 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
++        if (desktopKeyboardRequested && !camera && supportsInputEvents) {
++            // One optional kernel device per desktop control connection.
++            try {
++                desktopKeyboard = DesktopKeyboard.open(getUhidManager(), DesktopKeyboard::registered);
++            } catch (IOException | RuntimeException e) {
++                Ln.w("Desktop hardware keyboard unavailable; using SDK keys");
++            }
++        }
+@@ -391,0 +404,11 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
 +                case ControlMessage.TYPE_GUARDED_WAKE:
 +                    if (supportsInputEvents) {
 +                        guardedWake();
@@ -29,7 +60,11 @@ index 55d6e11..28889cf 100644
 +                        Device.keepActive(userActivityDisplayId);
 +                    }
 +                    return true;
-@@ -450,0 +462,31 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
+@@ -447,0 +471,3 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
++        if (desktopKeyboard != null && desktopKeyboard.send(action, keycode, metaState)) {
++            return true;
++        }
+@@ -450,0 +477,31 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
 +    private void guardedWake() {
 +        int targetDisplayId = getActionDisplayId();
 +        if (targetDisplayId == Device.DISPLAY_ID_NONE) {
@@ -61,6 +96,137 @@ index 55d6e11..28889cf 100644
 +        });
 +    }
 +
+@@ -514,0 +572,17 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
++        if (action == MotionEvent.ACTION_CANCEL && pointerId != POINTER_ID_MOUSE) {
++            // A rotation may already have invalidated the old video size. Cancel the
++            // existing gesture on its original display, using its last mapped points.
++            int count = pointersState.update(pointerProperties, pointerCoords);
++            pointersState.cancelAll();
++            if (count == 0 || lastTouchDisplayId == Device.DISPLAY_ID_NONE) {
++                return true;
++            }
++            MotionEvent cancel = MotionEvent.obtain(lastTouchDown, now, action, count, pointerProperties, pointerCoords, 0, 0, 1f, 1f,
++                    DEFAULT_DEVICE_ID, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
++            try {
++                return Device.injectEvent(cancel, lastTouchDisplayId, Device.INJECT_MODE_ASYNC);
++            } finally {
++                cancel.recycle();
++            }
++        }
++
+@@ -548,0 +623 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
++        lastTouchDisplayId = targetDisplayId;
+@@ -717 +792,3 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
+-            pressReleaseKeycode(KeyEvent.KEYCODE_PASTE, Device.INJECT_MODE_ASYNC);
++            // Serialize paste dispatch with the next clipboard write on the control thread.
++            // Windows IMEs may commit adjacent Unicode text in separate messages.
++            pressReleaseKeycode(KeyEvent.KEYCODE_PASTE, Device.INJECT_MODE_WAIT_FOR_FINISH);
+diff --git a/server/src/main/java/com/genymobile/scrcpy/control/DesktopKeyboard.java b/server/src/main/java/com/genymobile/scrcpy/control/DesktopKeyboard.java
+new file mode 100644
+index 0000000..99b2dd3
+--- /dev/null
++++ b/server/src/main/java/com/genymobile/scrcpy/control/DesktopKeyboard.java
+@@ -0,0 +1,100 @@
++package com.genymobile.scrcpy.control;
++
++import android.view.InputDevice;
++import android.view.KeyEvent;
++
++import java.io.IOException;
++
++/** Scoped to one desktop control thread. UhidManager.closeAll() owns teardown on EOF and shutdown. */
++final class DesktopKeyboard {
++    interface Port {
++        void open(int id, int vendor, int product, String name, byte[] descriptor) throws IOException;
++        void writeInput(int id, byte[] report) throws IOException;
++        void close(int id);
++    }
++
++    interface Readiness {
++        boolean registered();
++    }
++
++    private static final int ID = 1;
++    private static final String NAME = "VRPhoneScreen Desktop Keyboard";
++    // Same boot keyboard descriptor as scrcpy v4.1 app/src/hid/hid_keyboard.c.
++    private static final byte[] DESCRIPTOR = {
++        5, 1, 9, 6, (byte) 0xA1, 1,
++        5, 7, 0x19, (byte) 0xE0, 0x29, (byte) 0xE7, 0x15, 0, 0x25, 1, 0x75, 1, (byte) 0x95, 8, (byte) 0x81, 2,
++        0x75, 8, (byte) 0x95, 1, (byte) 0x81, 1,
++        5, 8, 0x19, 1, 0x29, 5, 0x75, 1, (byte) 0x95, 5, (byte) 0x91, 2, 0x75, 3, (byte) 0x95, 1, (byte) 0x91, 1,
++        5, 7, 0x19, 0, 0x29, 101, 0x15, 0, 0x25, 101, 0x75, 8, (byte) 0x95, 6, (byte) 0x81, 0, (byte) 0xC0
++    };
++
++    private final Port port;
++    private final Readiness readiness;
++    private boolean ready;
++    private boolean failed;
++    private int held;
++
++    private DesktopKeyboard(Port port, Readiness readiness) {
++        this.port = port;
++        this.readiness = readiness;
++    }
++
++    static DesktopKeyboard open(Port port, Readiness readiness) throws IOException {
++        port.open(ID, 0, 0, NAME, DESCRIPTOR);
++        return new DesktopKeyboard(port, readiness);
++    }
++
++    static boolean registered() {
++        for (int id : InputDevice.getDeviceIds()) {
++            InputDevice device = InputDevice.getDevice(id);
++            if (device != null && NAME.equals(device.getName()) && device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    boolean send(int action, int keyCode, int metaState) {
++        int usage = usageFor(keyCode);
++        if (failed || usage == 0 || metaState != 0) {
++            return false;
++        }
++        boolean release = action == KeyEvent.ACTION_UP;
++        if (release ? held != usage : action != KeyEvent.ACTION_DOWN) {
++            return false;
++        }
++        try {
++            if (!ready) {
++                // Android enumerates the device asynchronously. Keep both halves of early key presses on the SDK path.
++                ready = readiness.registered();
++                if (!ready) {
++                    return false;
++                }
++            }
++            byte[] report = new byte[8];
++            report[2] = release ? 0 : (byte) usage;
++            port.writeInput(ID, report);
++            held = release ? 0 : usage;
++            return true;
++        } catch (IOException | RuntimeException e) {
++            failed = true;
++            port.close(ID); // unregistering the device also releases any outstanding key
++            return release;
++        }
++    }
++
++    private static int usageFor(int keyCode) {
++        switch (keyCode) {
++            case KeyEvent.KEYCODE_ENTER: return 0x28;
++            case KeyEvent.KEYCODE_DEL: return 0x2A;
++            case KeyEvent.KEYCODE_MOVE_HOME: return 0x4A;
++            case KeyEvent.KEYCODE_FORWARD_DEL: return 0x4C;
++            case KeyEvent.KEYCODE_MOVE_END: return 0x4D;
++            case KeyEvent.KEYCODE_DPAD_RIGHT: return 0x4F;
++            case KeyEvent.KEYCODE_DPAD_LEFT: return 0x50;
++            case KeyEvent.KEYCODE_DPAD_DOWN: return 0x51;
++            case KeyEvent.KEYCODE_DPAD_UP: return 0x52;
++            default: return 0;
++        }
++    }
++}
 diff --git a/server/src/main/java/com/genymobile/scrcpy/control/GuardedWake.java b/server/src/main/java/com/genymobile/scrcpy/control/GuardedWake.java
 new file mode 100644
 index 0000000..7023ea9
@@ -93,6 +259,47 @@ index 0000000..7023ea9
 +        }
 +    }
 +}
+diff --git a/server/src/main/java/com/genymobile/scrcpy/control/PointersState.java b/server/src/main/java/com/genymobile/scrcpy/control/PointersState.java
+index efe16f0..ca5eb62 100644
+--- a/server/src/main/java/com/genymobile/scrcpy/control/PointersState.java
++++ b/server/src/main/java/com/genymobile/scrcpy/control/PointersState.java
+@@ -15,0 +16,4 @@ public class PointersState {
++    public void cancelAll() {
++        pointers.clear();
++    }
++
+diff --git a/server/src/main/java/com/genymobile/scrcpy/control/UhidManager.java b/server/src/main/java/com/genymobile/scrcpy/control/UhidManager.java
+index 20532c0..917cf9b 100644
+--- a/server/src/main/java/com/genymobile/scrcpy/control/UhidManager.java
++++ b/server/src/main/java/com/genymobile/scrcpy/control/UhidManager.java
+@@ -23 +23 @@ import java.nio.charset.StandardCharsets;
+-public final class UhidManager {
++public final class UhidManager implements DesktopKeyboard.Port {
+@@ -79,0 +80 @@ public final class UhidManager {
++                fds.remove(id);
+diff --git a/server/src/test/java/com/genymobile/scrcpy/control/CancelledPointersTest.java b/server/src/test/java/com/genymobile/scrcpy/control/CancelledPointersTest.java
+new file mode 100644
+index 0000000..f85e1ea
+--- /dev/null
++++ b/server/src/test/java/com/genymobile/scrcpy/control/CancelledPointersTest.java
+@@ -0,0 +1,17 @@
++package com.genymobile.scrcpy.control;
++
++import org.junit.Test;
++
++import static org.junit.Assert.assertEquals;
++
++public class CancelledPointersTest {
++    @Test
++    public void oppositeHandCanStartANewGestureAfterGroupCancel() {
++        PointersState state = new PointersState();
++        assertEquals(0, state.getPointerIndex(-2));
++        assertEquals(1, state.getPointerIndex(1));
++        state.cancelAll();
++        assertEquals(0, state.getPointerIndex(1));
++        assertEquals(1, state.getPointerIndex(-2));
++    }
++}
 diff --git a/server/src/test/java/com/genymobile/scrcpy/control/ControlMessageReaderTest.java b/server/src/test/java/com/genymobile/scrcpy/control/ControlMessageReaderTest.java
 index b3d18bf..01d072b 100644
 --- a/server/src/test/java/com/genymobile/scrcpy/control/ControlMessageReaderTest.java
@@ -117,6 +324,72 @@ index b3d18bf..01d072b 100644
 +        ControlMessage event = reader.read();
 +        Assert.assertEquals(ControlMessage.TYPE_USER_ACTIVITY, event.getType());
 +
+diff --git a/server/src/test/java/com/genymobile/scrcpy/control/DesktopKeyboardTest.java b/server/src/test/java/com/genymobile/scrcpy/control/DesktopKeyboardTest.java
+new file mode 100644
+index 0000000..15a07e8
+--- /dev/null
++++ b/server/src/test/java/com/genymobile/scrcpy/control/DesktopKeyboardTest.java
+@@ -0,0 +1,60 @@
++package com.genymobile.scrcpy.control;
++
++import android.view.KeyEvent;
++import org.junit.Test;
++
++import java.io.IOException;
++import java.util.ArrayList;
++import java.util.List;
++
++import static org.junit.Assert.*;
++
++public class DesktopKeyboardTest {
++    private static final class KeyboardPort implements DesktopKeyboard.Port {
++        final List<byte[]> reports = new ArrayList<>();
++        boolean closed;
++        boolean failWrite;
++
++        public void open(int id, int vendor, int product, String name, byte[] descriptor) {
++            assertTrue(name.contains("Keyboard"));
++            assertEquals(63, descriptor.length);
++        }
++        public void writeInput(int id, byte[] report) throws IOException {
++            if (failWrite) { throw new IOException(); }
++            reports.add(report);
++        }
++        public void close(int id) { closed = true; }
++    }
++
++    @Test
++    public void enumerationBetweenDownAndUpNeverSplitsAKey() throws IOException {
++        KeyboardPort port = new KeyboardPort();
++        boolean[] registered = {false};
++        DesktopKeyboard keyboard = DesktopKeyboard.open(port, () -> registered[0]);
++        assertFalse(keyboard.send(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, 0));
++        registered[0] = true;
++        assertFalse(keyboard.send(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT, 0));
++        assertTrue(port.reports.isEmpty());
++        for (int code : new int[]{KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT}) {
++            assertTrue(keyboard.send(KeyEvent.ACTION_DOWN, code, 0));
++            assertTrue(keyboard.send(KeyEvent.ACTION_UP, code, 0));
++        }
++        assertArrayEquals(new byte[]{0,0,0x50,0,0,0,0,0}, port.reports.get(0));
++        assertArrayEquals(new byte[8], port.reports.get(1));
++        assertArrayEquals(new byte[]{0,0,0x4F,0,0,0,0,0}, port.reports.get(2));
++        assertArrayEquals(new byte[8], port.reports.get(3));
++        assertFalse(keyboard.send(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0));
++    }
++
++    @Test
++    public void lostKeyboardReleasesHeldKeyAndSubsequentKeysUseSdk() throws IOException {
++        KeyboardPort port = new KeyboardPort();
++        DesktopKeyboard keyboard = DesktopKeyboard.open(port, () -> true);
++        assertTrue(keyboard.send(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, 0));
++        port.failWrite = true;
++        assertTrue(keyboard.send(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT, 0));
++        assertTrue(port.closed);
++        assertFalse(keyboard.send(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, 0));
++        assertFalse(keyboard.send(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT, 0));
++    }
++}
 diff --git a/server/src/test/java/com/genymobile/scrcpy/control/GuardedWakeTest.java b/server/src/test/java/com/genymobile/scrcpy/control/GuardedWakeTest.java
 new file mode 100644
 index 0000000..3a8fe2f

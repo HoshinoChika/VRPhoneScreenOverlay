@@ -44,8 +44,7 @@ public sealed record OpenVrBindingPreparationSnapshot(
 internal sealed class OpenVrBindingProfileStore(
     string packagedActionManifestPath,
     string savedBindingDirectory,
-    string runtimeDirectory,
-    OpenVrControllerHand controllerHand = OpenVrControllerHand.Right)
+    string runtimeDirectory)
 {
     private const string _mainActionSetPath = "/actions/main";
     private const string _legacyPhoneButtonActionSetPath = "/actions/phonebuttons";
@@ -65,9 +64,8 @@ internal sealed class OpenVrBindingProfileStore(
     private readonly string _packagedActionManifestPath = packagedActionManifestPath;
     private readonly string _savedBindingDirectory = savedBindingDirectory;
     private readonly string _runtimeDirectory = runtimeDirectory;
-    private readonly OpenVrControllerHand _controllerHand = controllerHand;
 
-    public static OpenVrBindingProfileStore CreateDefault(OpenVrControllerHand? preparedHand = null)
+    public static OpenVrBindingProfileStore CreateDefault()
     {
         string documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
         string localData = Environment.GetFolderPath(
@@ -75,8 +73,7 @@ internal sealed class OpenVrBindingProfileStore(
         return new OpenVrBindingProfileStore(
             OpenVrBuiltInBindings.EnsureSourceFiles(OpenVrBuiltInBindings.SourceDirectory),
             Path.Combine(documents, "steamvr", "input"),
-            Path.Combine(localData, "VRPhoneScreenOverlay", "steamvr"),
-            preparedHand ?? OpenVrControllerPreferences.Load());
+            Path.Combine(localData, "VRPhoneScreenOverlay", "steamvr"));
     }
 
     public OpenVrPreparedInputManifest Prepare()
@@ -84,7 +81,7 @@ internal sealed class OpenVrBindingProfileStore(
         JsonNode manifest = LoadObject(_packagedActionManifestPath);
         JsonArray defaultBindings = manifest["default_bindings"]?.AsArray() ??
             throw new InvalidDataException("SteamVR 动作清单缺少默认绑定列表");
-        IReadOnlyList<OpenVrSelectedBindingProfile> selected = ResolveProfiles();
+        IReadOnlyList<OpenVrSelectedBindingProfile> selected = ResolveProfiles(defaultBindings, null);
         string runtimeBindingsDirectory = Path.Combine(_runtimeDirectory, "bindings");
         string cachedBindingsDirectory = Path.Combine(_runtimeDirectory, "user-bindings");
         Directory.CreateDirectory(runtimeBindingsDirectory);
@@ -98,7 +95,7 @@ internal sealed class OpenVrBindingProfileStore(
             {
                 AtomicCopy(profile.Path, Path.Combine(cachedBindingsDirectory, $"{profile.ControllerType}.json"));
             }
-            WriteRuntimeBinding(profile.Path, runtimeBinding, _controllerHand, profile.PackagedPath);
+            WriteRuntimeBinding(profile.Path, runtimeBinding, profile.PackagedPath);
             defaultBindings.Add(new JsonObject
             {
                 ["controller_type"] = profile.ControllerType,
@@ -116,6 +113,11 @@ internal sealed class OpenVrBindingProfileStore(
     {
         JsonNode manifest = LoadObject(_packagedActionManifestPath);
         JsonArray defaults = manifest["default_bindings"]?.AsArray() ?? throw new InvalidDataException("Missing default bindings.");
+        return ResolveProfiles(defaults, cachedDirectory);
+    }
+
+    private List<OpenVrSelectedBindingProfile> ResolveProfiles(JsonArray defaults, string? cachedDirectory)
+    {
         string packagedDirectory = Path.GetDirectoryName(_packagedActionManifestPath)!;
         cachedDirectory ??= Path.Combine(_runtimeDirectory, "user-bindings");
         List<OpenVrSelectedBindingProfile> selected = [];
@@ -136,7 +138,9 @@ internal sealed class OpenVrBindingProfileStore(
         {
             foreach (string path in Directory.EnumerateFiles(_savedBindingDirectory, "*.json"))
             {
-                if (!TryReadControllerType(path, out string type) || known.Contains(type) || !IsValidBinding(path, type)) { continue; }
+                using JsonDocument? document = ReadSavedBinding(path, out _);
+                if (document is null || !TryGetControllerType(document.RootElement, out string type) ||
+                    known.Contains(type) || !HasRequiredBindings(document.RootElement)) { continue; }
                 EnsureSafeControllerType(type);
                 selected.Add(new(type, OpenVrBindingProfileSource.SavedUser, path, null));
                 known.Add(type);
@@ -150,20 +154,15 @@ internal sealed class OpenVrBindingProfileStore(
         JsonArray defaultBindings = manifest["default_bindings"]?.AsArray() ??
             throw new InvalidDataException("SteamVR 动作清单缺少默认绑定列表");
         using IncrementalHash revision = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        HashSet<string> defaultFileNames = new(StringComparer.OrdinalIgnoreCase);
         foreach (string controllerType in defaultBindings
                      .Select(item => item?["controller_type"]?.GetValue<string>() ??
                          throw new InvalidDataException("SteamVR 默认绑定缺少手柄类型"))
                      .Order(StringComparer.Ordinal))
         {
             EnsureSafeControllerType(controllerType);
-            string savedBinding = Path.Combine(
-                _savedBindingDirectory,
-                $"{OpenVrInputManifest.ApplicationKey}_{controllerType}.json");
+            defaultFileNames.Add($"{OpenVrInputManifest.ApplicationKey}_{controllerType}.json");
             revision.AppendData(Encoding.UTF8.GetBytes(controllerType));
-            if (File.Exists(savedBinding))
-            {
-                revision.AppendData(ReadRevisionBytes(savedBinding));
-            }
         }
 
         if (Directory.Exists(_savedBindingDirectory))
@@ -172,19 +171,26 @@ internal sealed class OpenVrBindingProfileStore(
                          .EnumerateFiles(_savedBindingDirectory, "*.json")
                          .Order(StringComparer.OrdinalIgnoreCase))
             {
-                if (!Path.GetFileName(savedBinding).StartsWith(OpenVrInputManifest.ApplicationKey + "_", StringComparison.Ordinal) &&
-                    !TryReadControllerType(savedBinding, out _)) { continue; }
-                revision.AppendData(Encoding.UTF8.GetBytes(Path.GetFileName(savedBinding)));
-                revision.AppendData(ReadRevisionBytes(savedBinding));
+                string fileName = Path.GetFileName(savedBinding);
+                byte[] content;
+                if (defaultFileNames.Contains(fileName) || fileName.StartsWith(OpenVrInputManifest.ApplicationKey + "_", StringComparison.Ordinal))
+                { content = ReadRevisionBytes(savedBinding) ?? throw new InvalidDataException("Binding file capacity exceeded."); }
+                else
+                {
+                    using JsonDocument? document = ReadSavedBinding(savedBinding, out content);
+                    if (document is null || !TryGetControllerType(document.RootElement, out _)) { continue; }
+                }
+                revision.AppendData(Encoding.UTF8.GetBytes(fileName));
+                revision.AppendData(content);
             }
         }
 
         return Convert.ToHexString(revision.GetHashAndReset());
     }
 
-    private static byte[] ReadRevisionBytes(string path)
+    private static byte[]? ReadRevisionBytes(string path)
     {
-        if (new FileInfo(path).Length > 1_048_576) { throw new InvalidDataException("Binding file capacity exceeded."); }
+        if (new FileInfo(path).Length > 1_048_576) { return null; }
         return File.ReadAllBytes(path);
     }
 
@@ -209,7 +215,7 @@ internal sealed class OpenVrBindingProfileStore(
         return (packagedBinding, OpenVrBindingProfileSource.PackagedDefault);
     }
 
-    internal static bool IsValidBinding(string path, string controllerType)
+    private static bool IsValidBinding(string path, string controllerType)
     {
         if (!File.Exists(path))
         {
@@ -219,23 +225,7 @@ internal sealed class OpenVrBindingProfileStore(
         try
         {
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
-            JsonElement root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object ||
-                !TryGetString(root, "app_key", out string? applicationKey) ||
-                !string.Equals(
-                    applicationKey,
-                    OpenVrInputManifest.ApplicationKey,
-                    StringComparison.Ordinal) ||
-                !TryGetString(root, "controller_type", out string? actualController) ||
-                !string.Equals(actualController, controllerType, StringComparison.Ordinal))
-            {
-                return false;
-            }
-
-            HashSet<string> outputs = new(StringComparer.OrdinalIgnoreCase);
-            CollectOutputs(root, outputs);
-            return _requiredActionOutputs.All(outputs.Contains) &&
-                !ContainsMixedRoleSource(root);
+            return IsValidBinding(document.RootElement, controllerType);
         }
         catch (JsonException)
         {
@@ -249,6 +239,14 @@ internal sealed class OpenVrBindingProfileStore(
         {
             return false;
         }
+    }
+
+    private static bool HasRequiredBindings(JsonElement root)
+    {
+        HashSet<string> outputs = new(StringComparer.OrdinalIgnoreCase);
+        CollectOutputs(root, outputs);
+        return outputs.Contains("/actions/keys/in/primary") && outputs.Contains("/actions/holds/in/primary") &&
+            _requiredActionOutputs.All(outputs.Contains) && !ContainsMixedRoleSource(root);
     }
 
     private static void CollectOutputs(JsonElement element, ISet<string> outputs)
@@ -341,58 +339,163 @@ internal sealed class OpenVrBindingProfileStore(
             throw new InvalidDataException("SteamVR 动作清单不是有效的 JSON 对象");
     }
 
-    internal static bool TryReadControllerType(string path, out string controllerType)
+    internal static bool IsCompleteSavedBinding(string path)
+    {
+        using JsonDocument? document = ReadSavedBinding(path, out _);
+        return document is not null && IsValidBinding(document.RootElement);
+    }
+
+    internal static bool IsValidBinding(JsonElement root, string? expectedType = null) =>
+        TryGetControllerType(root, out string actual) && (expectedType is null || actual == expectedType) && HasRequiredBindings(root);
+
+    private static bool TryGetControllerType(JsonElement root, out string controllerType)
     {
         controllerType = string.Empty;
+        if (root.ValueKind != JsonValueKind.Object || !TryGetString(root, "app_key", out string? applicationKey) ||
+            applicationKey != OpenVrInputManifest.ApplicationKey || !TryGetString(root, "controller_type", out string? type) ||
+            string.IsNullOrWhiteSpace(type)) { return false; }
+        controllerType = type;
+        return true;
+    }
+
+    private static JsonDocument? ReadSavedBinding(string path, out byte[] content)
+    {
+        content = [];
         try
         {
-            if (new FileInfo(path).Length > 1_048_576) { return false; }
-            using JsonDocument document = JsonDocument.Parse(File.ReadAllText(path));
-            JsonElement root = document.RootElement;
-            string? found = null;
-            bool valid = root.ValueKind == JsonValueKind.Object && TryGetString(root, "app_key", out string? applicationKey) &&
-                string.Equals(applicationKey, OpenVrInputManifest.ApplicationKey, StringComparison.Ordinal) &&
-                TryGetString(root, "controller_type", out found) &&
-                !string.IsNullOrWhiteSpace(found);
-            if (valid)
-            {
-                controllerType = found!;
-            }
-
-            return valid;
+            if (ReadRevisionBytes(path) is not { } data) { return null; }
+            content = data;
+            using MemoryStream bytes = new(content, writable: false);
+            using StreamReader reader = new(bytes, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            return JsonDocument.Parse(reader.ReadToEnd());
         }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
-            return false;
+            return null;
         }
     }
 
     private static void WriteRuntimeBinding(
         string source,
         string destination,
-        OpenVrControllerHand controllerHand,
-        string? fallbackPath = null)
+        string? fallbackPath)
     {
         JsonNode binding = JsonNode.Parse(File.ReadAllText(source)) ??
             throw new InvalidDataException("SteamVR 手柄绑定不是有效 JSON");
-        MigratePhoneButtonActions(binding);
-        RewriteHandPaths(binding, controllerHand);
-        JsonNode? fallback = fallbackPath is null ? null : JsonNode.Parse(File.ReadAllText(fallbackPath));
-        if (fallback is not null) { RewriteHandPaths(fallback, controllerHand); }
-        OpenVrInputCaptureBindings.Add(binding, controllerHand, fallback);
+        JsonNode? fallback = fallbackPath is null ? null :
+            fallbackPath == source ? binding.DeepClone() : JsonNode.Parse(File.ReadAllText(fallbackPath));
+        PreparePhysicalInputs(binding);
+        OpenVrInputCaptureBindings.Add(binding, OpenVrControllerHand.Left, fallback);
+        OpenVrInputCaptureBindings.Add(binding, OpenVrControllerHand.Right, fallback);
         AtomicWrite(destination, binding.ToJsonString(new JsonSerializerOptions
         {
             WriteIndented = true,
         }));
     }
 
-    internal static string PrepareGuideJson(string json, OpenVrControllerHand hand)
+    internal static JsonNode PrepareGuideBinding(string json)
     {
         JsonNode binding = JsonNode.Parse(json) ?? throw new InvalidDataException("Invalid binding JSON.");
+        PreparePhysicalInputs(binding);
+        return binding;
+    }
+
+    private static void PreparePhysicalInputs(JsonNode binding)
+    {
+        if (binding["bindings"]?[_mainActionSetPath] is JsonObject main)
+        {
+            if (main["poses"] is JsonArray poses) { MirrorFixedSources(poses, true); }
+            if (main["sources"] is JsonArray sources) { MirrorFixedSources(sources, false); }
+        }
+        // The main set remains the hardware template shown by the advanced editor.
+        // Activate only fixed contacts while pointing, so a semantic button in
+        // the template cannot compete with its physical press/hold actions.
+        if (binding["bindings"] is JsonObject sets && sets[_mainActionSetPath]?["sources"] is JsonArray controls)
+        {
+            JsonArray contacts = [];
+            foreach (JsonObject control in controls.OfType<JsonObject>())
+            {
+                JsonObject contact = (JsonObject)control.DeepClone();
+                if (contact["inputs"] is not JsonObject slots) { continue; }
+                for (int index = slots.Count - 1; index >= 0; index--)
+                {
+                    JsonNode? input = slots.GetAt(index).Value;
+                    string? fixedAction = input?["output"]?.GetValue<string>()?.ToLowerInvariant() switch
+                    {
+                        "/actions/main/in/phoneoverlaytouch" => "touch",
+                        "/actions/main/in/phoneoverlaygrab" => "grab",
+                        "/actions/main/in/phoneoverlayscale" => "scale",
+                        _ => null,
+                    };
+                    if (fixedAction is null) { slots.RemoveAt(index); }
+                    else { input!["output"] = "/actions/phonecontact/in/" + fixedAction; }
+                }
+                if (slots.Count > 0) { contacts.Add(contact); }
+            }
+            sets["/actions/phonecontact"] = new JsonObject { ["sources"] = contacts };
+        }
         MigratePhoneButtonActions(binding);
-        RewriteHandPaths(binding, hand);
-        return binding.ToJsonString();
+    }
+
+    private static void MirrorFixedSources(JsonArray entries, bool poses)
+    {
+        JsonObject[] leftSources = entries.OfType<JsonObject>().Where(source =>
+            source["path"]?.GetValue<string>().StartsWith("/user/hand/left/", StringComparison.Ordinal) == true).ToArray();
+        HashSet<string> leftOutputs = new(StringComparer.OrdinalIgnoreCase);
+        foreach (JsonObject source in leftSources)
+        {
+            if (poses && source["output"] is JsonValue pose) { leftOutputs.Add(pose.GetValue<string>()); }
+            if (source["inputs"] is not JsonObject slots) { continue; }
+            foreach (var slot in slots)
+            {
+                if (slot.Value?["output"] is JsonValue output) { leftOutputs.Add(output.GetValue<string>()); }
+            }
+        }
+        foreach (JsonObject entry in entries.OfType<JsonObject>().ToArray())
+        {
+            string? path = entry["path"]?.GetValue<string>();
+            if (path is null || !path.StartsWith("/user/hand/right/", StringComparison.Ordinal)) { continue; }
+            JsonObject copy = (JsonObject)entry.DeepClone();
+            copy["path"] = path.Replace("/user/hand/right/", "/user/hand/left/", StringComparison.Ordinal);
+            if (poses && copy["output"] is JsonValue pose && leftOutputs.Contains(pose.GetValue<string>())) { continue; }
+            if (!poses)
+            {
+                if (copy["inputs"] is not JsonObject inputs) { continue; }
+                for (int index = 0; index < inputs.Count;)
+                {
+                    (string slot, JsonNode? input) = inputs.GetAt(index);
+                    string? output = input?["output"]?.GetValue<string>()?.ToLowerInvariant();
+                    // Older preparations may already contain an exact right-hand
+                    // mirror beside a left-hand edit. Discard only the redundant
+                    // mirrored slot, preserving other inputs on the same source.
+                    if (output is not null && leftOutputs.Contains(output))
+                    {
+                        RemoveRedundantMirror(entries, leftSources, copy, slot, output);
+                        inputs.RemoveAt(index);
+                        continue;
+                    }
+                    if (output is not ("/actions/main/in/phoneoverlaytouch" or "/actions/main/in/phoneoverlaygrab" or "/actions/main/in/phoneoverlayscale"))
+                    { inputs.RemoveAt(index); }
+                    else { index++; }
+                }
+                if (inputs.Count == 0) { continue; }
+            }
+            if (!entries.Any(item => JsonNode.DeepEquals(item, copy))) { entries.Add(copy); }
+        }
+    }
+
+    private static void RemoveRedundantMirror(JsonArray entries, JsonObject[] leftSources, JsonObject mirror, string slot, string output)
+    {
+        var sameSlot = leftSources.Where(source => source.Parent == entries &&
+            JsonNode.DeepEquals(source["path"], mirror["path"]) && JsonNode.DeepEquals(source["mode"], mirror["mode"]) &&
+            string.Equals(source["inputs"]?[slot]?["output"]?.GetValue<string>(), output, StringComparison.OrdinalIgnoreCase));
+        if (!sameSlot.Any(source => !JsonNode.DeepEquals(source["parameters"], mirror["parameters"]))) { return; }
+        foreach (JsonObject source in sameSlot.Where(source => JsonNode.DeepEquals(source["parameters"], mirror["parameters"])))
+        {
+            JsonObject inputs = source["inputs"]!.AsObject();
+            inputs.Remove(slot);
+            if (inputs.Count == 0) { entries.Remove(source); }
+        }
     }
 
     private static void MigratePhoneButtonActions(JsonNode binding)
@@ -481,7 +584,7 @@ internal sealed class OpenVrBindingProfileStore(
                     if (recall["parameters"] is not JsonObject) { recall["parameters"] = parameters; }
                     parameters.Remove("double_press_delay");
                     parameters.Remove("long_press_expiry");
-                    parameters["long_press_delay"] = 2;
+                    parameters["long_press_delay"] = 1;
                     recallSources.Add(recall);
                 }
                 if (dismissInputs.Count == 0) { continue; }
@@ -541,14 +644,15 @@ internal sealed class OpenVrBindingProfileStore(
     {
         if (node is JsonObject obj)
         {
-            foreach ((string key, JsonNode? value) in obj.ToArray())
+            for (int index = 0; index < obj.Count; index++)
             {
+                (string key, JsonNode? value) = obj.GetAt(index);
                 if (string.Equals(key, "output", StringComparison.OrdinalIgnoreCase) &&
                     value is JsonValue outputValue &&
                     outputValue.TryGetValue(out string? output) &&
                     TryMapPhoneButtonAction(output, out string mapped))
                 {
-                    obj[key] = mapped;
+                    obj.SetAt(index, mapped);
                     continue;
                 }
 
@@ -582,81 +686,6 @@ internal sealed class OpenVrBindingProfileStore(
         return false;
     }
 
-    private static void RewriteHandPaths(
-        JsonNode? node,
-        OpenVrControllerHand controllerHand)
-    {
-        if (node is JsonObject obj)
-        {
-            if (obj["path"] is JsonValue pathValue &&
-                pathValue.TryGetValue(out string? path) &&
-                path is not null)
-            {
-                HashSet<string> outputs = new(StringComparer.OrdinalIgnoreCase);
-                CollectOutputPaths(obj, outputs);
-                OpenVrControllerHand? targetHand = ResolveTargetHand(outputs, controllerHand);
-                if (targetHand is not null)
-                {
-                    obj["path"] = MapHandPath(path, targetHand.Value);
-                }
-            }
-
-            foreach ((string _, JsonNode? value) in obj.ToArray())
-            {
-                RewriteHandPaths(value, controllerHand);
-            }
-        }
-        else if (node is JsonArray array)
-        {
-            foreach (JsonNode? item in array)
-            {
-                RewriteHandPaths(item, controllerHand);
-            }
-        }
-    }
-
-    private static void CollectOutputPaths(JsonNode? node, ISet<string> outputs)
-    {
-        if (node is JsonObject obj)
-        {
-            foreach ((string key, JsonNode? value) in obj)
-            {
-                if (string.Equals(key, "output", StringComparison.OrdinalIgnoreCase) &&
-                    value is JsonValue outputValue &&
-                    outputValue.TryGetValue(out string? output) &&
-                    !string.IsNullOrWhiteSpace(output))
-                {
-                    outputs.Add(output);
-                }
-
-                CollectOutputPaths(value, outputs);
-            }
-        }
-        else if (node is JsonArray array)
-        {
-            foreach (JsonNode? item in array)
-            {
-                CollectOutputPaths(item, outputs);
-            }
-        }
-    }
-
-    private static OpenVrControllerHand? ResolveTargetHand(
-        HashSet<string> outputs,
-        OpenVrControllerHand controllerHand)
-    {
-        bool phoneAction = outputs.Any(IsPhoneAction);
-        bool playspaceAction = outputs.Any(IsPlayspaceAction);
-        if (phoneAction == playspaceAction)
-        {
-            return null;
-        }
-
-        return phoneAction
-            ? controllerHand
-            : OpenVrControllerHandRouting.Opposite(controllerHand);
-    }
-
     private static bool IsPhoneAction(string output) =>
         output.StartsWith("/actions/main/in/phone", StringComparison.OrdinalIgnoreCase) ||
         output.StartsWith("/actions/phonebuttons/in/phone", StringComparison.OrdinalIgnoreCase) ||
@@ -677,47 +706,6 @@ internal sealed class OpenVrBindingProfileStore(
     private static bool IsPlayspaceAction(string output) =>
         output.EndsWith("spacedrag", StringComparison.OrdinalIgnoreCase) ||
         output.Equals("/actions/main/in/resetoffsets", StringComparison.OrdinalIgnoreCase);
-
-    private static string MapHandPath(
-        string path,
-        OpenVrControllerHand targetHand)
-    {
-        const string handPrefix = "/user/hand/";
-        if (!path.StartsWith(handPrefix, StringComparison.Ordinal))
-        {
-            return path;
-        }
-
-        int suffixIndex = path.IndexOf('/', handPrefix.Length);
-        if (suffixIndex < 0)
-        {
-            return path;
-        }
-
-        string currentHand = path[handPrefix.Length..suffixIndex];
-        string target = targetHand == OpenVrControllerHand.Left ? "left" : "right";
-        if (string.Equals(currentHand, target, StringComparison.Ordinal))
-        {
-            return path;
-        }
-
-        if (currentHand is not "left" and not "right")
-        {
-            return path;
-        }
-
-        string suffix = path[suffixIndex..];
-        suffix = (currentHand, target, suffix) switch
-        {
-            ("right", "left", "/input/a") => "/input/x",
-            ("right", "left", "/input/b") => "/input/y",
-            ("left", "right", "/input/x") => "/input/a",
-            ("left", "right", "/input/y") => "/input/b",
-            _ => suffix,
-        };
-
-        return $"{handPrefix}{target}{suffix}";
-    }
 
     private static string ResolvePackagedBinding(string baseDirectory, string bindingUrl)
     {
