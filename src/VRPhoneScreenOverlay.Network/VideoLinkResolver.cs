@@ -5,7 +5,7 @@ namespace VRPhoneScreenOverlay.Network;
 
 public sealed class VideoLinkResolver : IVideoLinkResolver, IDisposable
 {
-    private const string Origin = "https://hoshinochika.top";
+    private const string Origin = "https://resolver.invalid";
     private readonly IAppHttpClient _http;
 
     public VideoLinkResolver() : this(new AppHttpClient(new NetworkClientOptions("video", TimeSpan.FromSeconds(45))
