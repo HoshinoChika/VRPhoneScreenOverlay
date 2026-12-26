@@ -86,7 +86,7 @@ Windows x64 · SteamVR · Android / HarmonyOS · USB / 无线连接
 | 贡献者 | 分工 |
 | :--- | :--- |
 | [HoshinoChika](https://github.com/HoshinoChika) | 提出项目想法和功能需求，负责实际使用中的测试与验收。 |
-| [Codex](https://developers.openai.com/codex/models) | 根据需求完成代码实现、问题修复和验证。当前可选模型包括 GPT-6.3 Astra 和 GPT-6.2 Sol。 |
+| Codex（GPT-6.3 Astra） | 根据需求完成实际开发，包括代码实现、问题修复和相关验证。 |
 
 ## 参考项目
 
